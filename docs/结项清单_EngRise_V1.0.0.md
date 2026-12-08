@@ -10,7 +10,7 @@
 
 | # | 检查项 | 结果 | 证据 |
 |---|---|---|---|
-| 1 | 安装版存在且可启动 | ✅ | `D:\EngRise\EngRise.exe`（12-08 08:23） |
+| 1 | 安装版存在且可启动 | ✅ | `安装目录\EngRise.exe`（12-08 08:23） |
 | 2 | 后端单进程 | ✅ | `engserver` 进程数 = 1 |
 | 3 | Windows 服务 | ✅ RUNNING | `sc query EngRise` → STATE 4 |
 | 4 | 健康检查 | ✅ | `127.0.0.1:8765/api/health` → `ok:true`，`version:1.0.0`，`dict:704364` |
