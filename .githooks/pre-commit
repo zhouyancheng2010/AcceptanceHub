@@ -1,0 +1,4 @@
+#!/bin/sh
+# 强制基线：提交前校验两份核心文件未被破坏/过期
+python -X utf8 scripts/check-standards-baseline.py || exit 1
+exit 0
