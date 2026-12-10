@@ -1,60 +1,257 @@
-// 工作区：第一份"真能存住"的业务数据（项目 / 候选版本）。
-// 其余记录（缺口、任务、门禁…）仍是演示数据，直到后端接入——这里不假装能存。
+// 工作区：项目 / 候选版本的唯一真源是服务端（GET /projects、GET /candidates）。
+// 本地 seed 只在后端不可用时作为「离线演示数据」，source='local' 时写操作在页面禁用。
+// 项目/候选版本不再写 localStorage（旧 key 也不再读取，避免出现第二份真源）。
 import { computed, reactive } from 'vue'
 import { projects as seedProjects, candidates as seedCandidates, findings } from '@/data/mock'
 import { dispatches, tasks } from '@/data/tasks'
 import { CORE_PACK, normalizePacks, recommendPacks } from '@/stores/rolepacks'
+import * as projectsApi from '@/api/projects'
+import { getToken } from '@/api/client'
 
-const KEY = 'ah.workspace.v1'
+/** 项目 ID 契约：首字母大写，2–16 位，仅大写字母/数字/_/-（server/api_projects.cpp） */
+export const PROJECT_ID_RE = /^[A-Z][A-Z0-9_-]{1,15}$/
+/** SHA256：64 位十六进制 */
+export const SHA256_RE = /^[a-f0-9]{64}$/i
 
 function clone(v) {
   return JSON.parse(JSON.stringify(v))
 }
 
-function load() {
-  try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return null
-    const obj = JSON.parse(raw)
-    if (!obj || !Array.isArray(obj.projects)) return null
-    return obj
-  } catch {
-    return null
-  }
-}
-
-const saved = load()
-
 export const workspace = reactive({
-  projects: saved ? saved.projects : clone(seedProjects),
-  candidates: saved ? saved.candidates : clone(seedCandidates),
-  startedAt: saved?.startedAt || '',
-  updatedAt: saved?.updatedAt || '',
-  // 是否使用过演示数据（决定工作台提示语）
-  fromSeed: saved ? !!saved.fromSeed : true,
+  projects: clone(seedProjects),
+  candidates: clone(seedCandidates),
+  // 'api' = 服务端真源；'local' = 后端不可用，展示离线演示数据
+  source: 'local',
+  loading: false,
+  error: '',
+  startedAt: '',
+  updatedAt: '',
+  // 兼容旧页面提示：true = 当前展示的是演示数据
+  fromSeed: true,
 })
 
 // 旧项目没有 packs 字段：按已知事实补一次推荐值（核心恒开），不覆盖已有选择
 backfillProjectPacks()
 
+/**
+ * 兼容导出：项目/候选版本落服务端，本函数只更新时间戳。
+ * 这里绝不把 projects/candidates 写回 localStorage（否则会出现两份真源）。
+ * localStorage 的其它键（prefs 等）由各自 store 维护，不受影响。
+ */
 export function persist() {
   workspace.updatedAt = new Date().toISOString()
-  localStorage.setItem(
-    KEY,
-    JSON.stringify({
-      projects: workspace.projects,
-      candidates: workspace.candidates,
-      startedAt: workspace.startedAt,
-      updatedAt: workspace.updatedAt,
-      fromSeed: workspace.fromSeed,
-    }),
-  )
 }
 
-let seq = 0
-function nextId(prefix) {
-  seq += 1
-  return `${prefix}-${Date.now().toString(36).slice(-4)}${seq}`
+// ---------------- 服务端数据归一化 ----------------
+const CANDIDATE_STATUS_CN = {
+  draft: '草稿',
+  frozen: '冻结',
+  superseded: '被取代',
+  草稿: '草稿',
+  冻结: '冻结',
+  被取代: '被取代',
+}
+
+/** 服务端状态（draft/frozen/superseded）→ 页面中文状态；未知值原样保留 */
+export function normalizeCandidateStatus(status) {
+  const raw = String(status || '').trim()
+  return CANDIDATE_STATUS_CN[raw] || CANDIDATE_STATUS_CN[raw.toLowerCase()] || raw || '草稿'
+}
+
+/** 环境字段兼容字符串 / {note:...} / 任意对象；只用于展示，不反推业务 */
+function envText(env) {
+  if (env === null || env === undefined) return ''
+  if (typeof env === 'string') return env.trim()
+  if (Array.isArray(env)) return env.map((x) => envText(x)).filter(Boolean).join(' / ')
+  if (typeof env === 'object') {
+    if (typeof env.note === 'string' && env.note.trim()) return env.note.trim()
+    return Object.entries(env)
+      .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
+      .join(' / ')
+  }
+  return String(env)
+}
+
+/** ISO 时间 → 列表可读时间（保留非 ISO 原值，避免二次解析失败） */
+function displayTime(v) {
+  const s = String(v || '').trim()
+  if (!s) return ''
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) return s.slice(0, 16).replace('T', ' ')
+  return s
+}
+
+/**
+ * 服务端项目行 → 页面项目对象。
+ * 契约字段：id/name/kind/form/created_at/my_role；扩展包、基线、能力、部署登记
+ * 仍由前端维护（服务端暂无对应字段），刷新时优先继承 prev 里的本地选择。
+ */
+function normalizeProjectRow(raw, prev) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const id = String(src.id || prev?.id || '').trim()
+  const name = String(src.name || prev?.name || id || '未命名项目')
+  const kind = String(src.kind || prev?.kind || '')
+  const form = String(src.form || prev?.form || '')
+  const p = {
+    id,
+    name,
+    kind,
+    form,
+    industry: String(src.industry || prev?.industry || ''),
+    owner: String(src.owner || src.my_role || prev?.owner || ''),
+    stage: String(src.stage || prev?.stage || '规划中'),
+    candidate: String(src.candidate || prev?.candidate || '—'),
+    score: Number(src.score ?? prev?.score ?? 0) || 0,
+    coverage: Number(src.coverage ?? prev?.coverage ?? 0) || 0,
+    p0: Number(src.p0 ?? prev?.p0 ?? 0) || 0,
+    blocking: !!(src.blocking ?? prev?.blocking),
+    note: String(src.note || prev?.note || '已从服务端加载'),
+    accessModes: Array.isArray(src.accessModes)
+      ? src.accessModes.slice()
+      : Array.isArray(prev?.accessModes)
+        ? prev.accessModes.slice()
+        : [],
+    unverifiable: String(src.unverifiable || prev?.unverifiable || ''),
+    capabilities: normalizeCapabilities(src.capabilities || prev?.capabilities || []),
+    packs: normalizePacks(
+      (Array.isArray(src.packs) && src.packs.length ? src.packs : prev?.packs) ||
+        recommendPacks(projectFacts({ name, kind, form })).enabled,
+    ),
+    baseline: normalizeBaselineIds(src.baseline || prev?.baseline || []),
+    deploy: normalizeDeploy(src.deploy || prev?.deploy),
+    myRole: String(src.my_role || prev?.myRole || ''),
+    createdAt: String(src.created_at || prev?.createdAt || ''),
+  }
+  return p
+}
+
+/** 服务端候选行 → 页面候选对象（sha256/built_at/project_id → sha/builtAt/project） */
+function normalizeCandidateRow(raw, prev) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const c = {
+    id: String(src.id || prev?.id || ''),
+    project: String(src.project || src.project_id || prev?.project || ''),
+    version: String(src.version || prev?.version || ''),
+    status: src.status ? normalizeCandidateStatus(src.status) : (prev?.status || '草稿'),
+    sha: String(src.sha256 || src.sha || prev?.sha || ''),
+    builtAt: displayTime(src.built_at || src.builtAt || prev?.builtAt || ''),
+    env: envText(src.env) || prev?.env || '—',
+    note: String(src.note || prev?.note || ''),
+    frozenAt: String(src.frozen_at || prev?.frozenAt || ''),
+  }
+  return c
+}
+
+/** 离线演示：所有写操作统一返回同一形状，页面据此显示 disabled 的原因 */
+function offlineWrite(action) {
+  return {
+    ok: false,
+    data: null,
+    error: `后端不可用：本地演示数据，已禁用${action}`,
+    code: 'OFFLINE',
+    fixes: ['启动后端（GET /api/v1/health 返回 ok）后点顶部「刷新」切回服务端数据'],
+    kind: 'network',
+  }
+}
+
+/** 后端不可用：整块回落到 seed 演示数据，并记录原因给页面顶部黄条 */
+function applyLocalFallback(message) {
+  const projects = clone(seedProjects)
+  const candidates = clone(seedCandidates)
+  workspace.projects.splice(0, workspace.projects.length, ...projects)
+  workspace.candidates.splice(0, workspace.candidates.length, ...candidates)
+  workspace.source = 'local'
+  workspace.fromSeed = true
+  workspace.startedAt = ''
+  workspace.error = message || '后端不可用，已切换到本地演示数据'
+  backfillProjectPacks()
+  backfillProjectDeploy()
+  workspace.updatedAt = ''
+}
+
+/**
+ * 加载工作区：GET /projects + 每个项目的 GET /candidates（并发）。
+ * 任一步失败 → source='local' 并填充离线演示数据；成功 → source='api'。
+ * 无返回值（页面读 workspace.loading / source / error）。
+ */
+let loadToken = 0
+export async function loadWorkspace() {
+  if (workspace.loading) return
+  const myToken = ++loadToken
+  workspace.loading = true
+  workspace.error = ''
+  try {
+    const projectsRes = await projectsApi.listProjects()
+    if (myToken !== loadToken) return
+    if (!projectsRes.ok) {
+      applyLocalFallback(`无法读取服务端项目：${projectsRes.error}${projectsRes.code ? `（${projectsRes.code}）` : ''}`)
+      return
+    }
+
+    const rows = projectsApi.listItems(projectsRes.data).items
+    const prevProjects = new Map(workspace.projects.map((p) => [p.id, p]))
+    const prevCandidates = new Map(workspace.candidates.map((c) => [c.id, c]))
+
+    const responses = await Promise.all(
+      rows.map(async (raw) => {
+        const id = String(raw?.id || '').trim()
+        const candidatesRes = await projectsApi.listCandidates(id)
+        return { raw, candidatesRes }
+      }),
+    )
+    if (myToken !== loadToken) return
+
+    const projects = []
+    const candidates = []
+    const failures = []
+    for (const { raw, candidatesRes } of responses) {
+      const p = normalizeProjectRow(raw, prevProjects.get(String(raw?.id || '').trim()))
+      projects.push(p)
+      if (!candidatesRes.ok) {
+        failures.push(`${p.id || '?'}：${candidatesRes.error}`)
+        continue
+      }
+      for (const row of projectsApi.listItems(candidatesRes.data).items) {
+        const c = normalizeCandidateRow(row, prevCandidates.get(String(row?.id || '')))
+        candidates.push(c)
+      }
+    }
+
+    // 候选列表失败 = 工作区不完整，宁可整块降级，也不展示“只有项目没有候选”的假数据
+    if (failures.length) {
+      applyLocalFallback(`候选版本读取失败：${failures[0]}`)
+      return
+    }
+
+    // 项目上的“当前候选”：取该项目的第一个候选（服务端按 built_at 倒序）
+    for (const p of projects) {
+      const own = candidates.find((c) => c.project === p.id)
+      if (own) p.candidate = own.version
+    }
+
+    workspace.projects.splice(0, workspace.projects.length, ...projects)
+    workspace.candidates.splice(0, workspace.candidates.length, ...candidates)
+    workspace.source = 'api'
+    workspace.fromSeed = false
+    workspace.error = ''
+    workspace.updatedAt = new Date().toISOString()
+  } catch (e) {
+    if (myToken === loadToken) {
+      applyLocalFallback(`读取工作区失败：${e && e.message ? e.message : String(e)}`)
+    }
+  } finally {
+    if (myToken === loadToken) workspace.loading = false
+  }
+}
+
+/** 页面可读的“当前数据来源” */
+export function workspaceSourceLabel() {
+  return workspace.source === 'api' ? '服务端' : '本地演示'
+}
+
+// 首屏 API 优先：已有令牌时在模块加载后立刻拉一次，避免从 /start 进入时仍显示 seed。
+// 失败会由 loadWorkspace 自动回落本地演示；页面（Projects）仍可手动刷新重试。
+if (typeof window !== 'undefined' && getToken()) {
+  Promise.resolve().then(loadWorkspace).catch(() => {})
 }
 
 // ---------------- 项目 ----------------
@@ -98,40 +295,52 @@ function backfillProjectPacks() {
   if (changed) persist()
 }
 
-export function addProject({
-  name, kind, form, industry = '', owner, capabilities = [], accessModes = [], unverifiable = '',
+/**
+ * 新建项目：先落服务端（POST /projects），成功后再把契约外字段（扩展包/基线/能力/部署）
+ * 补到内存项目上。失败返回 {ok:false,error,code,fixes,kind}，由页面显示 error + fixes[0]。
+ */
+export async function addProject({
+  id, name, kind, form, industry = '', owner, capabilities = [], accessModes = [], unverifiable = '',
   packs = [CORE_PACK], baseline = [], deploy,
-}) {
-  const p = {
-    id: nextId('P'),
-    name: name || '未命名项目',
-    kind: kind || '',
-    // form = 产品形态（形态基线按它匹配）；行业单列在 industry，兼容旧数据里 form 存行业的情况
-    form: form || '',
-    industry: industry || '',
-    owner: owner || '',
-    stage: '规划中',
-    candidate: '—',
-    score: 0,
-    coverage: 0,
-    p0: 0,
-    blocking: false,
-    note: '尚未接入体检',
-    accessModes: (accessModes || []).slice(),
-    unverifiable: unverifiable || '',
-    // 通用角色能力矩阵中的能力 ID 列表（P0 为主，允许后续手工调整）
-    capabilities: normalizeCapabilities(capabilities),
-    // 扩展包开关（核心恒开，其余为用户最终选择，可覆盖推荐值）
-    packs: normalizePacks(packs),
-    // 形态基线的已勾选项（form-baseline.json 的 item.id 数组）
-    baseline: normalizeBaselineIds(baseline),
-    // 部署登记：服务端部署形态的入口命令/镜像/路径/端口/地址（缺字段降级为 ''）
-    deploy: normalizeDeploy(deploy),
+} = {}) {
+  const pid = String(id || '').trim()
+  const pname = String(name || '').trim()
+  const pkind = String(kind || '').trim()
+  const pform = String(form || '').trim()
+
+  const fixes = []
+  if (!pid) fixes.push('项目 ID 不能为空（大写字母开头，2–16 位，如 ENG）')
+  else if (!PROJECT_ID_RE.test(pid)) {
+    fixes.push('项目 ID 必须匹配 ^[A-Z][A-Z0-9_-]{1,15}$（大写字母开头，2–16 位，仅大写字母/数字/_/-）')
+    fixes.push('非法示例：eng（小写）、EN G（含空格）、E（太短）')
   }
-  workspace.projects.push(p)
+  if (!pname) fixes.push('项目名称不能为空')
+  if (pname.length > 128) fixes.push('项目名称最多 128 个字符')
+  if (pkind.length > 64) fixes.push('产品形态最多 64 个字符')
+  if (pform.length > 64) fixes.push('形态基线名最多 64 个字符')
+  if (fixes.length) {
+    return { ok: false, data: null, error: '项目参数不合法', code: 'CLIENT_VALIDATION', fixes, kind: 'invalid' }
+  }
+
+  if (workspace.source !== 'api') return offlineWrite('新建项目')
+
+  const res = await projectsApi.createProject({ id: pid, name: pname, kind: pkind, form: pform })
+  if (!res.ok) return res
+
+  const p = normalizeProjectRow({ ...res.data, id: pid, name: pname, kind: pkind, form: pform }, null)
+  p.owner = owner || p.owner || ''
+  p.industry = industry || ''
+  p.accessModes = Array.isArray(accessModes) ? accessModes.slice() : []
+  p.unverifiable = unverifiable || ''
+  p.capabilities = normalizeCapabilities(capabilities)
+  p.packs = normalizePacks(packs && packs.length ? packs : recommendPacks(projectFacts(p)).enabled)
+  p.baseline = normalizeBaselineIds(baseline)
+  p.deploy = normalizeDeploy(deploy)
+  p.note = '已在服务端创建'
+  workspace.projects.unshift(p)
   workspace.fromSeed = false
   persist()
-  return p
+  return { ok: true, data: p, project: p, error: '', code: '', fixes: [], kind: 'ok' }
 }
 
 /** 覆盖项目的扩展包开关，返回项目对象；项目不存在返回 false */
@@ -598,226 +807,203 @@ export function groupBaselineByLevel(items) {
   return groups.filter((g) => g.items.length)
 }
 
-export function removeProject(id) {
-  const i = workspace.projects.findIndex((p) => p.id === id)
-  if (i < 0) return false
-  const [p] = workspace.projects.splice(i, 1)
-  // 连带删除其候选版本（记录下标，撤销时插回原位置）
-  const removed = []
-  for (let k = workspace.candidates.length - 1; k >= 0; k--) {
-    if (workspace.candidates[k].project === id) {
-      removed.unshift({ item: workspace.candidates.splice(k, 1)[0], index: k })
+/**
+ * 删除项目：服务端没有删除接口（项目/证据 append-only）。
+ * 返回统一失败形状，页面据此把按钮置灰并说明原因；不静默假装删成功。
+ */
+export function removeProject() {
+  return {
+    ok: false,
+    data: null,
+    error: '服务端不支持删除（append-only）',
+    code: 'ACC-405-001',
+    fixes: [
+      '服务端 append-only：项目不可删除，只能停止后续提交',
+      '如需“下架”，需服务端实现软删除（deleted_at + 审计，见 D2-08）',
+    ],
+    kind: 'unsupported',
+  }
+}
+
+// ---------------- 复制为模板 ----------------
+
+/**
+ * 以现有项目为模板复制：仍在前端组织字段，但必须调用 createProject 落库。
+ * 候选版本不复制：服务端 candidate.sha256 是全局 UNIQUE，同一构建产物只能登记一次；
+ * 复制出来的项目是空候选的新项目（需要新构建产物再登记）。
+ */
+function deriveCopyId(srcId) {
+  const base = String(srcId || 'P').toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'P'
+  for (let n = 2; n < 100; n++) {
+    const suffix = `-${n}`
+    const id = (base.slice(0, 16 - suffix.length) + suffix).replace(/[^A-Z0-9_-]/g, '')
+    if (!PROJECT_ID_RE.test(id)) continue
+    if (!workspace.projects.some((p) => p.id === id)) return id
+  }
+  return `P${Date.now().toString(36).toUpperCase()}`.slice(0, 16)
+}
+
+export async function cloneProject(id, { name } = {}) {
+  const src = workspace.projects.find((p) => p.id === id)
+  if (!src) {
+    return {
+      ok: false, data: null, error: '项目不存在或已被删除', code: 'ACC-404-001',
+      fixes: ['刷新项目列表后重试'], kind: 'notfound',
     }
   }
-  workspace.fromSeed = false
-  persist()
-  setUndo('project', `删除项目「${p.name}」`, { project: p, index: i, candidates: removed })
-  return true
-}
-
-// ---------------- 复制为模板 / 撤销 ----------------
-export const UNDO_TTL_MS = 30000
-
-/** 最近一次可撤销操作（只保留 1 次，30 秒内有效，不持久化） */
-export const undoBuffer = {
-  action: '',
-  label: '',
-  at: 0,
-  payload: null,
-}
-
-function setUndo(action, label, payload) {
-  undoBuffer.action = action
-  undoBuffer.label = label
-  undoBuffer.at = Date.now()
-  undoBuffer.payload = payload
-}
-
-function clearUndo() {
-  undoBuffer.action = ''
-  undoBuffer.label = ''
-  undoBuffer.at = 0
-  undoBuffer.payload = null
-}
-
-/** 以现有项目为模板复制一个新项目；withCandidates 时连同候选版本一起复制 */
-export function cloneProject(id, { name, withCandidates = true } = {}) {
-  const src = workspace.projects.find((p) => p.id === id)
-  if (!src) return null
   const title = (name && String(name).trim()) || `${src.name} - 副本`
-  const p = {
-    id: nextId('P'),
+  const res = await addProject({
+    id: deriveCopyId(src.id),
     name: title,
     kind: src.kind,
     form: src.form,
     industry: src.industry || '',
     owner: src.owner,
-    stage: '规划中',
-    candidate: '—',
-    score: 0,
-    coverage: 0,
-    p0: 0,
-    blocking: false,
-    note: `复制自 ${src.name}`,
-    // 模板复制时一并带走已选能力与扩展包开关，避免复制后能力清单/包被清零
-    capabilities: Array.isArray(src.capabilities) ? [...src.capabilities] : [],
-    packs: normalizePacks(src.packs),
-    // 模板复制时基线勾选一并带走；形态沿用源项目的 form/kind
-    baseline: normalizeBaselineIds(src.baseline),
-    // 部署登记也一并带走（同一套现场通常复用同一入口命令与路径）
-    deploy: normalizeDeploy(src.deploy),
-  }
-  workspace.projects.push(p)
-  if (withCandidates) {
-    const source = workspace.candidates.filter((c) => c.project === src.id)
-    for (const c of source) {
-      workspace.candidates.push({
-        id: nextId('C'),
-        project: p.id,
-        version: c.version,
-        status: '草稿',
-        sha: c.sha,
-        builtAt: c.builtAt,
-        env: c.env,
-        note: `复制自 ${src.name}${c.note ? '；' + c.note : ''}`,
-      })
-    }
-  }
-  workspace.fromSeed = false
-  persist()
-  return p
-}
-
-/** 撤销最近一次删除项目 / 作废候选；返回 { ok, message } */
-export function undoLast() {
-  if (!undoBuffer.action || !undoBuffer.payload) {
-    return { ok: false, message: '没有可撤销的操作' }
-  }
-  if (Date.now() - undoBuffer.at > UNDO_TTL_MS) {
-    clearUndo()
-    return { ok: false, message: '撤销已超时（超过 30 秒）' }
-  }
-  const { action, label, payload } = undoBuffer
-  if (action === 'project') {
-    if (workspace.projects.some((p) => p.id === payload.project.id)) {
-      clearUndo()
-      return { ok: false, message: '项目已存在，无法撤销' }
-    }
-    const at = Math.min(Math.max(payload.index, 0), workspace.projects.length)
-    workspace.projects.splice(at, 0, payload.project)
-    for (const { item, index } of payload.candidates) {
-      if (workspace.candidates.some((c) => c.id === item.id)) continue
-      const ci = Math.min(Math.max(index, 0), workspace.candidates.length)
-      workspace.candidates.splice(ci, 0, item)
-    }
-  } else if (action === 'candidate') {
-    if (workspace.candidates.some((c) => c.id === payload.candidate.id)) {
-      clearUndo()
-      return { ok: false, message: '候选版本已存在，无法撤销' }
-    }
-    const at = Math.min(Math.max(payload.index, 0), workspace.candidates.length)
-    workspace.candidates.splice(at, 0, payload.candidate)
-  } else if (action === 'supersede') {
-    const c = workspace.candidates.find((x) => x.id === payload.candidate.id)
-    if (!c) {
-      clearUndo()
-      return { ok: false, message: '候选版本不存在，无法撤销' }
-    }
-    c.status = payload.prevStatus
-    c.note = payload.prevNote
-    const cur = workspace.candidates.indexOf(c)
-    if (cur >= 0) workspace.candidates.splice(cur, 1)
-    const at = Math.min(Math.max(payload.index, 0), workspace.candidates.length)
-    workspace.candidates.splice(at, 0, c)
-  } else {
-    clearUndo()
-    return { ok: false, message: '没有可撤销的操作' }
-  }
-  workspace.fromSeed = false
-  persist()
-  clearUndo()
-  return { ok: true, message: `已撤销：${label}` }
+    capabilities: src.capabilities,
+    accessModes: src.accessModes,
+    unverifiable: src.unverifiable,
+    packs: src.packs,
+    baseline: src.baseline,
+    deploy: src.deploy,
+  })
+  if (!res.ok) return res
+  return { ...res, copiedCandidates: 0 }
 }
 
 // ---------------- 候选版本 ----------------
-export function addCandidate({ project, version, sha, env, note }) {
-  const exists = workspace.candidates.some(
-    (c) => c.project === project && c.version === version,
-  )
-  if (exists) return { ok: false, message: '该项目下已存在同名版本号' }
-  const c = {
-    id: nextId('C'),
-    project,
-    version: version || '0.1.0',
-    status: '草稿',
-    sha: sha || '（未登记）',
-    builtAt: new Date().toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-'),
-    env: env || '—',
-    note: note || '',
+
+/** 候选 ID：C-<项目>-<时间戳36进制><随机>，满足服务端 ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ */
+function generateCandidateId(project) {
+  const proj = String(project || 'P').toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'P'
+  const tail = Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase()
+  return `C-${proj}-${tail}`.slice(0, 64)
+}
+
+/**
+ * 登记候选版本：SHA256 必须是 64 位十六进制（前端先拦，服务端再校验）。
+ * 成功返回 {ok:true,candidate}；失败返回 {ok:false,error,code,fixes,kind}。
+ */
+export async function addCandidate({ id, project, version, sha, sha256, env, note } = {}) {
+  const pid = String(project || '').trim()
+  const ver = String(version || '').trim()
+  const hash = String(sha256 || sha || '').trim().toLowerCase()
+
+  const fixes = []
+  if (!pid) fixes.push('所属项目不能为空')
+  if (!ver) fixes.push('版本号不能为空（同一项目下不能重名）')
+  if (!hash) fixes.push('SHA256 不能为空（64 位十六进制）')
+  else if (!SHA256_RE.test(hash)) fixes.push(`SHA256 必须是 64 位十六进制（当前长度 ${hash.length}）`)
+  if (fixes.length) {
+    return { ok: false, data: null, error: '候选参数不合法', code: 'CLIENT_VALIDATION', fixes, kind: 'invalid' }
   }
-  workspace.candidates.push(c)
-  // 同步项目上的"当前候选"
-  const p = workspace.projects.find((x) => x.id === project)
+  if (workspace.candidates.some((c) => c.project === pid && c.version === ver)) {
+    return {
+      ok: false, data: null, error: '该项目下已存在同名版本号', code: 'ACC-409-001',
+      fixes: ['换一个版本号', '同 project+version 只能有一个候选'], kind: 'conflict',
+    }
+  }
+  if (workspace.source !== 'api') return offlineWrite('登记候选版本')
+
+  const cid = String(id || '').trim() || generateCandidateId(pid)
+  const builtAt = new Date().toISOString()
+  const res = await projectsApi.createCandidate({
+    id: cid, project: pid, version: ver, sha256: hash, built_at: builtAt, env: env || '',
+  })
+  if (!res.ok) return res
+
+  const c = normalizeCandidateRow({ ...res.data, note: note || '' })
+  c.sha = c.sha || hash
+  c.note = note || ''
+  workspace.candidates.unshift(c)
+  // 同步项目上的“当前候选”
+  const p = workspace.projects.find((x) => x.id === pid)
   if (p) p.candidate = c.version
   workspace.fromSeed = false
   persist()
-  return { ok: true, candidate: c }
+  return { ok: true, data: c, candidate: c, error: '', code: '', fixes: [], kind: 'ok' }
 }
 
-export function freezeCandidate(id) {
+/** 冻结候选版本：调用 POST /candidates/{id}/freeze，成功后本地状态改「冻结」 */
+export async function freezeCandidate(id) {
   const c = workspace.candidates.find((x) => x.id === id)
-  if (!c) return false
-  if (c.sha === '（未登记）' || !c.sha) return { ok: false, message: '没有登记 SHA256，不能冻结候选版本' }
-  c.status = '冻结'
-  persist()
-  return { ok: true }
-}
-
-export function removeCandidate(id) {
-  const i = workspace.candidates.findIndex((c) => c.id === id)
-  if (i < 0) return false
-  const [c] = workspace.candidates.splice(i, 1)
-  if (c.status === '冻结') {
-    // 冻结过的候选不物理删除，只标记被取代（证据锚点不能消失）
-    const prevStatus = c.status
-    const prevNote = c.note
-    c.status = '被取代'
-    c.note = (c.note ? c.note + '；' : '') + '已作废（保留审计痕迹）'
-    workspace.candidates.push(c)
-    persist()
-    setUndo('supersede', `作废候选版本「${c.version}」（标记被取代）`, {
-      candidate: c,
-      index: i,
-      prevStatus,
-      prevNote,
-    })
-    return 'superseded'
+  if (!c) {
+    return {
+      ok: false, data: null, error: '候选版本不存在或已被删除', code: 'ACC-404-001',
+      fixes: ['刷新列表后重试'], kind: 'notfound',
+    }
   }
+  if (c.status !== '草稿') {
+    return {
+      ok: false, data: null, error: `候选当前状态为「${c.status}」，只有草稿可冻结`, code: 'ACC-409-001',
+      fixes: ['已冻结：无需重复操作', '被取代版本不可再冻结'], kind: 'conflict',
+    }
+  }
+  if (!SHA256_RE.test(String(c.sha || ''))) {
+    return {
+      ok: false, data: null, error: '没有登记合法的 SHA256，不能冻结候选版本', code: 'CLIENT_VALIDATION',
+      fixes: ['先登记 64 位十六进制 SHA256 的候选版本'], kind: 'invalid',
+    }
+  }
+  if (workspace.source !== 'api') return offlineWrite('冻结候选版本')
+
+  const res = await projectsApi.freezeCandidate(id)
+  if (!res.ok) return res
+
+  c.status = normalizeCandidateStatus(res.data?.status || 'frozen')
+  c.frozenAt = String(res.data?.frozen_at || new Date().toISOString())
   workspace.fromSeed = false
   persist()
-  setUndo('candidate', `作废候选版本「${c.version}」`, { candidate: c, index: i })
-  return true
+  return { ok: true, data: c, candidate: c, error: '', code: '', fixes: [], kind: 'ok' }
+}
+
+/**
+ * 作废/删除候选版本：服务端没有删除接口，append-only 是硬语义。
+ * 页面把按钮置灰 + tooltip，这里也返回失败形状兜底（防止其他入口绕过）。
+ */
+export function removeCandidate() {
+  return {
+    ok: false,
+    data: null,
+    error: '服务端不支持删除（append-only）',
+    code: 'ACC-405-001',
+    fixes: [
+      '服务端 append-only：候选版本不可删除，也不能作废',
+      '需要新版本时重新登记候选并冻结（旧版本保留为审计锚点）',
+      '软删除需服务端实现 deleted_at + 审计（D2-08）',
+    ],
+    kind: 'unsupported',
+  }
 }
 
 // ---------------- 清空 / 重置 ----------------
+// 服务端为真源时不允许用本地操作覆盖列表（否则页面与 SQLite 不一致）；
+// 只有离线演示（source='local'）才允许恢复 seed。
 export function resetToDemo() {
+  if (workspace.source === 'api') {
+    workspace.error = '服务端为数据真源：不支持恢复演示数据（会与 SQLite 不一致）'
+    return { ok: false, error: workspace.error, kind: 'unsupported' }
+  }
   workspace.projects.splice(0, workspace.projects.length, ...clone(seedProjects))
   workspace.candidates.splice(0, workspace.candidates.length, ...clone(seedCandidates))
   workspace.fromSeed = true
   workspace.startedAt = ''
-  clearUndo()
   backfillProjectPacks()
   backfillProjectDeploy()
   persist()
+  return { ok: true }
 }
 
 export function clearAll() {
+  if (workspace.source === 'api') {
+    workspace.error = '服务端为数据真源：不支持清空工作区（append-only）'
+    return { ok: false, error: workspace.error, kind: 'unsupported' }
+  }
   workspace.projects.splice(0, workspace.projects.length)
   workspace.candidates.splice(0, workspace.candidates.length)
   workspace.fromSeed = false
   workspace.startedAt = ''
-  clearUndo()
   persist()
+  return { ok: true }
 }
 
 export function markStarted() {

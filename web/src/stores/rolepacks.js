@@ -9,11 +9,11 @@ export const CORE_PACK = '核心'
 /** 6 个扩展包：id 与 docs/通用角色能力矩阵_V0.1.csv 的 pack 字段一致 */
 export const PACKS = [
   { id: '核心', name: '核心包', desc: '所有项目必开', trigger: 'always' },
-  { id: 'R9合规', name: 'R9 合规与隐私', trigger: '任一：个人信息 / 抓包解密 / 公网共享 / 敏感数据 / 装证书' },
-  { id: 'R10无障碍', name: 'R10 无障碍', trigger: '任一：面向公众 / 政企采购 / 有读屏或色盲要求' },
-  { id: 'R11平台生态', name: 'R11 平台与生态', trigger: '任一：有安装包 / 装证书 / 注册服务 / 多 OS' },
-  { id: 'R12独立QA', name: 'R12 独立 QA', trigger: '任一：对外交付 / 有验收签字 / 声称"自测通过"' },
-  { id: 'R13维护迁移', name: 'R13 维护与迁移', desc: '代码要能交接，数据要能升级回滚', trigger: '任一：有存量数据 / 需交接给他人 / 长期维护 / 多版本共存' },
+  { id: '合规与隐私', name: 'R9 合规与隐私', trigger: '任一：个人信息 / 抓包解密 / 公网共享 / 敏感数据 / 装证书' },
+  { id: '无障碍', name: 'R10 无障碍', trigger: '任一：面向公众 / 政企采购 / 有读屏或色盲要求' },
+  { id: '平台生态', name: 'R11 平台与生态', trigger: '任一：有安装包 / 装证书 / 注册服务 / 多 OS' },
+  { id: '独立QA', name: 'R12 独立 QA', trigger: '任一：对外交付 / 有验收签字 / 声称"自测通过"' },
+  { id: '维护迁移', name: 'R13 维护与迁移', desc: '代码要能交接，数据要能升级回滚', trigger: '任一：有存量数据 / 需交接给他人 / 长期维护 / 多版本共存' },
 ]
 
 /**
@@ -59,29 +59,29 @@ export const FACT_LABELS = {
 /** 事实 → 包 的触发规则：任一命中即推荐启用（核心包不走规则，恒开） */
 export const PACK_FACT_RULES = {
   '核心': [],
-  'R9合规': [
+  '合规与隐私': [
     { fact: 'hasPersonalData', label: '处理个人信息' },
     { fact: 'hasCapture', label: '抓包或解密' },
     { fact: 'publicNet', label: '走公网或对外共享' },
     { fact: 'sensitiveData', label: '敏感数据（人脸/位置/健康）' },
     { fact: 'installsCert', label: '随包装证书' },
   ],
-  'R10无障碍': [
+  '无障碍': [
     { fact: 'needsA11y', label: '有读屏或色盲要求' },
     { fact: 'publicFacing', label: '面向公众' },
     { fact: 'govProcurement', label: '政企采购' },
   ],
-  'R11平台生态': [
+  '平台生态': [
     { fact: 'hasInstaller', label: '有安装包' },
     { fact: 'installsCert', label: '随包装证书' },
     { fact: 'registeredService', label: '注册服务或托盘' },
     { fact: 'multiOS', label: '有多 OS' },
   ],
-  'R12独立QA': [
+  '独立QA': [
     { fact: 'externalDelivery', label: '对外交付 / 需验收签字' },
     { fact: 'selfTestClaim', label: '声称"自测通过"' },
   ],
-  'R13维护迁移': [
+  '维护迁移': [
     { fact: 'hasLegacyData', label: '有存量数据 / 历史版本' },
     { fact: 'needsHandover', label: '要交接或长期维护' },
     { fact: 'multiVersion', label: '多版本共存 / 老客户端' },
@@ -125,7 +125,7 @@ export function enabledPacks(project) {
   return PACKS.filter((p) => isPackEnabled(project, p.id))
 }
 
-/** 包短名：核心 → 核心，R9合规 → R9（列表标签用） */
+/** 包短名：核心 → 核心，合规与隐私 → R9（列表标签用） */
 export function packShort(packId) {
   const m = String(packId || '').match(/^R\d+/)
   if (m) return m[0]
@@ -146,4 +146,19 @@ export function normalizePacks(ids) {
   const list = Array.isArray(ids) ? ids : []
   const picked = PACKS.map((p) => p.id).filter((id) => id === CORE_PACK || list.includes(id))
   return picked.length ? picked : [CORE_PACK]
+}
+
+// 兼容旧数据：历史上包名带 R 前缀（R9合规/R10无障碍/R11平台生态/R12独立QA/R13维护迁移）
+// 现在统一去掉前缀，避免与角色 R1..R16 混淆。读到旧值时自动映射。
+export const LEGACY_PACK_ALIAS = {
+  'R9合规': '合规与隐私',
+  'R10无障碍': '无障碍',
+  'R11平台生态': '平台生态',
+  'R12独立QA': '独立QA',
+  'R13维护迁移': '维护迁移',
+}
+
+export function normalizePackId(id) {
+  const v = String(id || '').trim()
+  return LEGACY_PACK_ALIAS[v] || v
 }

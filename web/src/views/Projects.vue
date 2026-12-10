@@ -1,26 +1,32 @@
 <template>
   <div>
     <el-alert
-      v-if="undoable && canWrite"
-      class="undo-bar"
+      v-if="workspace.source === 'local'"
+      class="offline-bar"
       type="warning"
       :closable="false"
       show-icon
+      title="后端不可用：本地演示数据，写操作已禁用"
       style="margin-bottom: 12px"
-    >
-      <template #title>
-        <span>上一步操作可撤销：{{ undoable }}</span>
-        <el-button v-if="canWrite" size="small" type="warning" plain style="margin-left: 12px" @click="doUndo">
-          撤销
-        </el-button>
-      </template>
-    </el-alert>
+    />
+
+    <div class="status-line">
+      <el-tag :type="workspace.source === 'api' ? 'success' : 'warning'" effect="plain" size="small">
+        数据来源：{{ workspace.source === 'api' ? '服务端' : '本地演示' }}
+      </el-tag>
+      <span class="status-meta">项目 {{ projects.length }} 个 · 候选 {{ candidates.length }} 个</span>
+      <el-button size="small" :loading="workspace.loading" @click="refreshWorkspace">
+        刷新
+      </el-button>
+      <span v-if="workspace.error" class="status-err">{{ workspace.error }}</span>
+    </div>
+
     <div class="card">
       <div class="card-h">
         <b>项目列表</b>
         <span class="sub">{{ projects.length }} 个 · 单人模式下默认「我」为验收方</span>
         <span class="right">
-          <el-button type="primary" size="small" :disabled="!canWrite" @click="dialog = true">
+          <el-button type="primary" size="small" :disabled="!canEdit" @click="openProjectDlg">
             <el-icon><Plus /></el-icon>新建项目
           </el-button>
         </span>
@@ -99,7 +105,7 @@
               <span v-if="!packTags(row).length" class="muted" style="font-size: 12px">—</span>
             </div>
             <div class="pack-tags-sub">
-              <el-button v-if="canWrite" link size="small" type="primary" @click.stop="openPackEdit(row)">调整</el-button>
+              <el-button v-if="canEdit" link size="small" type="primary" @click.stop="openPackEdit(row)">调整</el-button>
               <span class="muted" style="font-size: 11.5px">共 {{ packTags(row).length }} 个包</span>
             </div>
           </template>
@@ -124,8 +130,12 @@
         <el-table-column prop="note" label="说明" min-width="180" show-overflow-tooltip />
         <el-table-column label="操作" width="150" v-if="canWrite">
           <template #default="{ row }">
-            <el-button v-if="canWrite" size="small" text type="primary" @click.stop="copyAsTemplate(row)">复制</el-button>
-            <el-button v-if="canWrite" size="small" text type="danger" @click.stop="delProject(row)">删除</el-button>
+            <el-button size="small" text type="primary" :disabled="!canEdit" @click.stop="copyAsTemplate(row)">复制</el-button>
+            <el-tooltip content="服务端 append-only，不支持删除" placement="top">
+              <span class="disabled-wrap">
+                <el-button size="small" text type="danger" disabled>删除</el-button>
+              </span>
+            </el-tooltip>
           </template>
         </el-table-column>
       </el-table>
@@ -136,7 +146,7 @@
         <el-tab-pane label="候选版本" name="cand">
           <div class="row" style="margin-bottom: 10px">
             <span class="spacer"></span>
-            <el-button size="small" type="primary" v-if="canWrite" @click="candDlg = true">
+            <el-button size="small" type="primary" v-if="canWrite" :disabled="!canEdit" @click="openCandidateDlg">
               <el-icon><Plus /></el-icon>登记候选版本
             </el-button>
           </div>
@@ -154,15 +164,28 @@
               </template>
             </el-table-column>
             <el-table-column label="SHA256" min-width="240">
-              <template #default="{ row }"><span class="mono">{{ row.sha.slice(0, 32) }}…</span></template>
+              <template #default="{ row }"><span class="mono">{{ (row.sha || '').slice(0, 32) }}…</span></template>
             </el-table-column>
             <el-table-column prop="builtAt" label="构建时间" width="140" />
             <el-table-column prop="env" label="环境指纹" min-width="200" show-overflow-tooltip />
             <el-table-column prop="note" label="备注" min-width="180" show-overflow-tooltip />
             <el-table-column label="操作" width="150" v-if="canWrite">
               <template #default="{ row }">
-                <el-button v-if="row.status === '草稿'" size="small" text type="primary" @click.stop="doFreeze(row)">冻结</el-button>
-                <el-button v-if="row.status !== '被取代'" size="small" text type="danger" @click.stop="delCandidate(row)">作废</el-button>
+                <el-button
+                  v-if="row.status === '草稿'"
+                  size="small"
+                  text
+                  type="primary"
+                  :disabled="!canEdit"
+                  @click.stop="doFreeze(row)"
+                >
+                  冻结
+                </el-button>
+                <el-tooltip content="服务端 append-only，不支持删除" placement="top">
+                  <span class="disabled-wrap">
+                    <el-button size="small" text type="danger" disabled>作废</el-button>
+                  </span>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
@@ -184,7 +207,27 @@
 
     <el-dialog v-model="dialog" title="新建项目" width="980px" top="5vh">
       <div class="dlg-body">
+      <el-alert
+        v-if="createError"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="createError"
+        style="margin-bottom: 12px"
+      />
       <el-form :model="form" label-width="96px" size="default">
+        <el-form-item label="项目 ID" required>
+          <el-input
+            v-model="form.id"
+            maxlength="16"
+            placeholder="大写字母开头，2–16 位，如 ENG / ACC-2"
+            style="max-width: 320px"
+            @input="form.id = String(form.id || '').toUpperCase()"
+          />
+          <div class="hint" style="font-size: 11.5px">
+            落库主键，保存后不可改：大写字母开头，2–16 位，仅大写字母/数字/下划线/连字符。
+          </div>
+        </el-form-item>
         <el-form-item label="项目名称"><el-input v-model="form.name" placeholder="如：EngRise 英语备考系统" /></el-form-item>
         <el-form-item label="产品形态">
           <el-select v-model="form.kind" style="width: 100%">
@@ -212,7 +255,7 @@
         </el-form-item>
         <el-form-item label="接入方式">
           <div style="width: 100%">
-            <el-checkbox-group v-model="form.accessModes" :disabled="!canWrite">
+            <el-checkbox-group v-model="form.accessModes" :disabled="!canEdit">
               <el-checkbox v-for="m in ACCESS_MODES" :key="m.value" :value="m.value">{{ m.label }}</el-checkbox>
             </el-checkbox-group>
             <div class="hint" style="font-size: 11.5px">
@@ -233,12 +276,12 @@
               </el-tag>
             </div>
             <div class="dep-grid">
-              <el-select v-model="deployForm.mode" :disabled="!canWrite" style="width: 100%" aria-label="部署形态">
+              <el-select v-model="deployForm.mode" :disabled="!canEdit" style="width: 100%" aria-label="部署形态">
                 <el-option v-for="m in DEPLOY_MODES" :key="m.value" :label="m.label" :value="m.value" />
               </el-select>
-              <el-input v-model="deployForm.entryCmd" :disabled="!canWrite" placeholder="入口命令，如 docker compose -f deploy/compose.yaml up -d" />
-              <el-input v-model="deployForm.port" :disabled="!canWrite" placeholder="端口，如 8080" style="max-width: 140px" />
-              <el-input v-model="deployForm.dataPath" :disabled="!canWrite" placeholder="NAS 数据路径，如 /volume1/docker/acceptancehub/data" />
+              <el-input v-model="deployForm.entryCmd" :disabled="!canEdit" placeholder="入口命令，如 docker compose -f deploy/compose.yaml up -d" />
+              <el-input v-model="deployForm.port" :disabled="!canEdit" placeholder="端口，如 8080" style="max-width: 140px" />
+              <el-input v-model="deployForm.dataPath" :disabled="!canEdit" placeholder="NAS 数据路径，如 /volume1/docker/acceptancehub/data" />
             </div>
             <div v-if="credHit(deployForm.entryCmd)" class="dep-warn">
               疑似明文凭据：入口命令里出现 password=/token=/PWD= 等字样，凭据必须走 .env 或环境变量。
@@ -260,7 +303,7 @@
                 :key="f.id"
                 class="fact-box"
                 :model-value="factValue(f.id)"
-                :disabled="!canWrite"
+                :disabled="!canEdit"
                 @change="(v) => setFact(f.id, v)"
               >
                 <span class="fact-label">{{ f.label }}</span>
@@ -272,7 +315,7 @@
               <b>{{ recPacks.enabled.join(' + ') }}</b>
               <span class="hint" style="margin-left: 6px">共 {{ recPacks.enabled.length }} 个包 · 当前已选 {{ chosenPacks.length }} 个</span>
               <el-button
-                v-if="hasPackOverride && canWrite"
+                v-if="hasPackOverride && canEdit"
                 link
                 size="small"
                 type="primary"
@@ -292,7 +335,7 @@
                 <el-switch
                   :model-value="packOn(p.id)"
                   size="small"
-                  :disabled="!canWrite || p.id === CORE_PACK"
+                  :disabled="!canEdit || p.id === CORE_PACK"
                   @change="(v) => setPackOn(p.id, v)"
                 />
                 <div class="pack-main">
@@ -330,9 +373,9 @@
               </el-tag>
             </div>
             <div class="base-actions">
-              <el-button size="small" :disabled="!canWrite || !baselineItems.length" @click="selectBaselineRequired">全选必备</el-button>
-              <el-button size="small" :disabled="!canWrite || !baselineItems.length" @click="selectBaselineRecommended">全选推荐</el-button>
-              <el-button size="small" :disabled="!canWrite || !baselineSelected.length" @click="clearBaseline">清空</el-button>
+              <el-button size="small" :disabled="!canEdit || !baselineItems.length" @click="selectBaselineRequired">全选必备</el-button>
+              <el-button size="small" :disabled="!canEdit || !baselineItems.length" @click="selectBaselineRecommended">全选推荐</el-button>
+              <el-button size="small" :disabled="!canEdit || !baselineSelected.length" @click="clearBaseline">清空</el-button>
               <span class="hint">缺失项会在项目列表「基线」列标黄，可登记为缺口。</span>
             </div>
             <div v-if="baselineItems.length" class="base-list">
@@ -341,7 +384,7 @@
                   <el-tag size="small" :type="levelTagType(g.level)" effect="plain">{{ g.level }}</el-tag>
                   <span class="hint">{{ g.items.length }} 项 · 已选 {{ baselineSelectedIn(g) }}</span>
                 </div>
-                <el-checkbox-group v-model="baselineSelected" :disabled="!canWrite" class="base-checks">
+                <el-checkbox-group v-model="baselineSelected" :disabled="!canEdit" class="base-checks">
                   <el-checkbox
                     v-for="it in g.items"
                     :key="it.id"
@@ -368,9 +411,9 @@
               <el-tag size="small" type="primary" effect="plain">已选 {{ selected.length }} 条</el-tag>
             </div>
             <div class="cap-actions">
-              <el-button size="small" type="primary" plain :disabled="!canWrite" @click="selectAllP0">全选 P0</el-button>
-              <el-button size="small" :disabled="!canWrite" @click="selectGeneralP0">只选 P0 且通用</el-button>
-              <el-button size="small" :disabled="!canWrite" @click="clearP0">清空</el-button>
+              <el-button size="small" type="primary" plain :disabled="!canEdit" @click="selectAllP0">全选 P0</el-button>
+              <el-button size="small" :disabled="!canEdit" @click="selectGeneralP0">只选 P0 且通用</el-button>
+              <el-button size="small" :disabled="!canEdit" @click="clearP0">清空</el-button>
               <span class="hint">适用性：通用 + 与「{{ form.kind }}」匹配 + 已启用的扩展包</span>
             </div>
             <div class="cap-list">
@@ -380,7 +423,7 @@
                     <span class="cap-domain">{{ g.domain }}</span>
                     <span class="hint" style="margin-left: 8px">{{ g.items.length }} 条 · 已选 {{ selectedIn(g) }}</span>
                   </template>
-                  <el-checkbox-group v-model="selected" :disabled="!canWrite" class="cap-checks">
+                  <el-checkbox-group v-model="selected" :disabled="!canEdit" class="cap-checks">
                     <el-checkbox
                       v-for="it in g.items"
                       :key="it.id"
@@ -407,26 +450,41 @@
       </div>
       <template #footer>
         <el-button size="small" @click="dialog = false">取消</el-button>
-        <el-button type="primary" size="small" :disabled="!canWrite" @click="createProject">创建并进入绑定</el-button>
+        <el-button type="primary" size="small" :disabled="!canEdit" @click="createProject">创建并进入绑定</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="candDlg" title="登记候选版本" width="520px">
       <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
         title="没有候选版本就没有证据锚点：同一个版本号不能对应两个不同的包。" />
+      <el-alert
+        v-if="candError"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="candError"
+        style="margin-bottom: 12px"
+      />
       <el-form label-width="96px" size="default">
-        <el-form-item label="所属项目">
+        <el-form-item label="所属项目" required>
           <el-select v-model="candForm.project" style="width: 100%">
-            <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+            <el-option v-for="p in projects" :key="p.id" :label="`${p.name}（${p.id}）`" :value="p.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="版本号"><el-input v-model="candForm.version" placeholder="如 1.0.1（必须与旧版本区分）" /></el-form-item>
-        <el-form-item label="SHA256"><el-input v-model="candForm.sha" placeholder="安装包或构建产物的 SHA256" /></el-form-item>
+        <el-form-item label="版本号" required>
+          <el-input v-model="candForm.version" placeholder="如 1.0.1（必须与旧版本区分）" />
+        </el-form-item>
+        <el-form-item label="SHA256" required>
+          <el-input v-model="candForm.sha" maxlength="64" placeholder="64 位十六进制，如 a91f4c2e…" />
+          <div class="hint" :class="{ 'warn-text': candForm.sha && !shaValid }" style="font-size: 11.5px">
+            {{ candForm.sha && !shaValid ? `SHA256 必须是 64 位十六进制（当前 ${(candForm.sha || '').length} 位）` : '前端先校验 64 位十六进制，服务端会再校验一次。' }}
+          </div>
+        </el-form-item>
         <el-form-item label="环境"><el-input v-model="candForm.env" /></el-form-item>
         <el-form-item label="备注"><el-input v-model="candForm.note" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button size="small" @click="candDlg = false">取消</el-button>
-        <el-button type="primary" size="small" @click="createCandidate">登记</el-button>
+        <el-button type="primary" size="small" :disabled="!canEdit || !shaValid" @click="createCandidate">登记</el-button>
       </template>
     </el-dialog>
 
@@ -455,7 +513,7 @@
         </div>
       </template>
       <el-empty v-else description="未选择能力，建议在新建时从矩阵套用">
-        <el-button v-if="canWrite" size="small" type="primary" @click="capDrawer = false; dialog = true">
+        <el-button v-if="canEdit" size="small" type="primary" @click="capDrawer = false; openProjectDlg()">
           去新建项目
         </el-button>
       </el-empty>
@@ -496,7 +554,7 @@
           · 缺失 <span :class="{ 'warn-text': baseCoverage.missing.length }">{{ baseCoverage.missing.length }}</span> 项
         </div>
         <div class="base-drawer-actions">
-          <el-button v-if="canWrite" size="small" :type="baseEdit ? 'info' : 'primary'" plain @click="toggleBaseEdit">
+          <el-button v-if="canEdit" size="small" :type="baseEdit ? 'info' : 'primary'" plain @click="toggleBaseEdit">
             {{ baseEdit ? '收起调整' : '调整基线' }}
           </el-button>
           <span class="hint">基线缺失不是「高级功能」，是形态天生该有的；缺失即缺口。</span>
@@ -507,7 +565,7 @@
               <el-tag size="small" :type="levelTagType(g.level)" effect="plain">{{ g.level }}</el-tag>
               <span class="hint">{{ g.items.length }} 项</span>
             </div>
-            <el-checkbox-group v-model="baseEditIds" :disabled="!canWrite" class="base-checks">
+            <el-checkbox-group v-model="baseEditIds" :disabled="!canEdit" class="base-checks">
               <el-checkbox
                 v-for="it in g.items"
                 :key="it.id"
@@ -521,7 +579,7 @@
             </el-checkbox-group>
           </div>
           <div style="text-align: right; margin-top: 8px">
-            <el-button size="small" type="primary" :disabled="!canWrite" @click="saveBaseEdit">保存基线</el-button>
+            <el-button size="small" type="primary" :disabled="!canEdit" @click="saveBaseEdit">保存基线</el-button>
           </div>
         </div>
         <template v-if="baseCoverage.missing.length">
@@ -549,7 +607,7 @@
           <el-switch
             :model-value="packEditIds.includes(p.id)"
             size="small"
-            :disabled="!canWrite || p.id === CORE_PACK"
+            :disabled="!canEdit || p.id === CORE_PACK"
             @change="(v) => toggleEditPack(p.id, v)"
           />
           <div class="pack-main">
@@ -564,32 +622,43 @@
       </div>
       <template #footer>
         <el-button size="small" @click="packEditDlg = false">取消</el-button>
-        <el-button type="primary" size="small" :disabled="!canWrite" @click="savePackEdit">保存</el-button>
+        <el-button type="primary" size="small" :disabled="!canEdit" @click="savePackEdit">保存</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import matrix from '@/data/role-matrix.json'
 import { canWrite, logAudit, notify } from '@/stores/app'
 import { CORE_PACK, FACTS, PACKS, enabledPacks, packShort, recommendPacks } from '@/stores/rolepacks'
 import { ACCESS_MODES, DEPLOY_MODES, capabilityBoundary, normalizeDeploy, projectFacts } from '@/stores/workspace'
 import {
-  UNDO_TTL_MS, addCandidate, addProject, baselineCoverage, baselineItemsForForm,
+  SHA256_RE, addCandidate, addProject, baselineCoverage, baselineItemsForForm,
   baselineItemsForProject, cloneProject, countCapabilities, freezeCandidate,
-  groupBaselineByLevel, matchBaselineForm, normalizeBaselineIds, removeCandidate,
-  removeProject, setProjectBaseline, setProjectPacks, undoLast, workspace,
+  groupBaselineByLevel, loadWorkspace, matchBaselineForm, normalizeBaselineIds,
+  setProjectBaseline, setProjectPacks, workspace,
 } from '@/stores/workspace'
 
 const projects = workspace.projects
 const candidates = workspace.candidates
 
+// 写权限 = 角色可写 + 数据源必须是服务端；离线演示时所有写按钮置灰（提示见顶部黄条）
+const canEdit = computed(() => canWrite.value && workspace.source === 'api')
+
 const tab = ref('cand')
 const dialog = ref(false)
-const form = reactive({ name: '', kind: 'Web 后台', industry: '通用工具', packs: ['PACK-CORP-1.0.0'], accessModes: ['B', 'C'] })
+const form = reactive({
+  id: '',
+  name: '',
+  kind: 'Web 后台',
+  industry: '通用工具',
+  packs: ['PACK-CORP-1.0.0'],
+  accessModes: ['B', 'C'],
+})
+const createError = ref('')
 
 // ---------------- 服务端部署：新建时的极简登记（DEP-B01 入口 / DEP-B06 端口 / DEP-B04 路径） ----------------
 // 完整字段（镜像 tag/digest、访问地址、备注）在「部署与入口」页维护；这里只填现场最关键的三项。
@@ -610,7 +679,53 @@ function resetDeployForm() {
 
 const boundary = computed(() => capabilityBoundary({ accessModes: form.accessModes }))
 const candDlg = ref(false)
-const candForm = reactive({ project: 'ENG', version: '', sha: '', env: 'Windows 11 / Chrome', note: '' })
+const candForm = reactive({ project: '', version: '', sha: '', env: 'Windows 11 / Chrome', note: '' })
+const candError = ref('')
+
+// ---------------- 数据源：API 优先 + 本地兜底 ----------------
+async function refreshWorkspace() {
+  await loadWorkspace()
+  if (workspace.source === 'local') {
+    ElMessage.warning(workspace.error || '后端不可用：已切换到本地演示数据')
+  } else {
+    ElMessage.success(`已从服务端刷新：项目 ${projects.length} 个 · 候选 ${candidates.length} 个`)
+  }
+}
+
+onMounted(() => {
+  loadWorkspace()
+})
+
+function openProjectDlg() {
+  if (!canEdit.value) {
+    ElMessage.warning(workspace.source === 'local' ? '后端不可用：本地演示模式下写操作已禁用' : '甲方只读：不能新建项目')
+    return
+  }
+  createError.value = ''
+  if (!form.id) form.id = suggestProjectId()
+  dialog.value = true
+}
+
+/** 由项目名称猜一个合法 ID：大写字母开头，2–16 位；用户可改 */
+function suggestProjectId() {
+  const ascii = String(form.name || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+  if (ascii.length >= 2) return ascii.slice(0, 12)
+  return ''
+}
+
+function openCandidateDlg() {
+  if (!canEdit.value) {
+    ElMessage.warning(workspace.source === 'local' ? '后端不可用：本地演示模式下写操作已禁用' : '甲方只读：不能登记候选版本')
+    return
+  }
+  candError.value = ''
+  if (!candForm.project || !projects.some((p) => p.id === candForm.project)) {
+    candForm.project = projects[0]?.id || ''
+  }
+  candDlg.value = true
+}
 
 // ---------------- 通用角色能力矩阵：P0 推荐与选择 ----------------
 // 产品形态 → 可匹配的 scope 关键词；scope 为空或含「通用」的一律视为适用
@@ -719,7 +834,7 @@ function factValue(id) {
 }
 
 function setFact(id, v) {
-  if (!canWrite.value) return
+  if (!canEdit.value) return
   factBox[id] = !!v
 }
 
@@ -753,7 +868,7 @@ function packOn(id) {
 }
 
 function setPackOn(id, v) {
-  if (id === CORE_PACK || !canWrite.value) return
+  if (id === CORE_PACK || !canEdit.value) return
   packOverride[id] = !!v
 }
 
@@ -779,6 +894,7 @@ function resetPackForm() {
 
 watch(dialog, (open) => { if (open) resetPackForm() })
 watch(dialog, (open) => { if (open) resetDeployForm() })
+watch(dialog, (open) => { if (open) { createError.value = '' } })
 
 // ---------------- 形态基线（Form Baseline）----------------
 // 形态取「产品形态」下拉值：桌面端→Windows桌面、Web 后台→Web后台、服务端 API→服务端API、CLI→CLI工具、移动端/App→移动App
@@ -797,19 +913,19 @@ function resetBaselineSelection() {
 }
 
 function selectBaselineRequired() {
-  if (!canWrite.value) return
+  if (!canEdit.value) return
   baselineSelected.value = baselineItems.value.filter((it) => it.level === '必备').map((it) => it.id)
 }
 
 function selectBaselineRecommended() {
-  if (!canWrite.value) return
+  if (!canEdit.value) return
   baselineSelected.value = baselineItems.value
     .filter((it) => it.level === '必备' || it.level === '推荐')
     .map((it) => it.id)
 }
 
 function clearBaseline() {
-  if (!canWrite.value) return
+  if (!canEdit.value) return
   baselineSelected.value = []
 }
 
@@ -855,13 +971,13 @@ function openBaselineDrawer(row) {
 }
 
 function toggleBaseEdit() {
-  if (!canWrite.value) return
+  if (!canEdit.value) return
   baseEdit.value = !baseEdit.value
   baseEditIds.value = normalizeBaselineIds(baseProject.value?.baseline)
 }
 
 function saveBaseEdit() {
-  if (!canWrite.value) {
+  if (!canEdit.value) {
     ElMessage.warning('甲方只读：不能修改基线')
     return
   }
@@ -967,7 +1083,7 @@ const packEditProject = ref(null)
 const packEditIds = ref([CORE_PACK])
 
 function openPackEdit(row) {
-  if (!canWrite.value) return
+  if (!canEdit.value) return
   packEditProject.value = row
   packEditIds.value = enabledPacks(row).map((p) => p.id)
   packEditDlg.value = true
@@ -1006,52 +1122,47 @@ function openCapDrawer(row) {
   capDrawer.value = true
 }
 
-// 撤销横幅：只保留最近一次可撤销操作，30 秒后自动消失
-const undoable = ref('')
-let undoTimer = null
+// 候选 SHA256 前端校验：64 位十六进制（服务端仍会再校验一次）
+const shaValid = computed(() => SHA256_RE.test(String(candForm.sha || '').trim()))
 
-function armUndo(desc) {
-  undoable.value = desc
-  if (undoTimer) clearTimeout(undoTimer)
-  undoTimer = setTimeout(() => {
-    undoable.value = ''
-    undoTimer = null
-  }, UNDO_TTL_MS)
+/** 统一错误文案：error + fixes[0]（契约要求可执行下一步） */
+function errorText(r) {
+  return [r?.error || '操作失败', r?.fixes?.[0]].filter(Boolean).join('；')
 }
 
-function clearUndoBar() {
-  if (undoTimer) {
-    clearTimeout(undoTimer)
-    undoTimer = null
+async function createProject() {
+  createError.value = ''
+  if (!canEdit.value) {
+    ElMessage.warning(workspace.source === 'local' ? '后端不可用：本地演示模式下写操作已禁用' : '甲方只读：不能新建项目')
+    return
   }
-  undoable.value = ''
-}
-
-onUnmounted(() => {
-  if (undoTimer) {
-    clearTimeout(undoTimer)
-    undoTimer = null
+  const id = String(form.id || '').trim().toUpperCase()
+  if (!id) {
+    createError.value = '项目 ID 不能为空（大写字母开头，2–16 位，如 ENG）'
+    ElMessage.warning(createError.value)
+    return
   }
-})
-
-function createProject() {
-  if (!canWrite.value) {
-    ElMessage.warning('甲方只读：不能新建项目')
+  if (!/^[A-Z][A-Z0-9_-]{1,15}$/.test(id)) {
+    createError.value = '项目 ID 必须大写字母开头、2–16 位，仅大写字母/数字/下划线/连字符（如 ENG / ACC-2）'
+    ElMessage.warning(createError.value)
     return
   }
   if (!form.name.trim()) {
-    ElMessage.warning('请填写项目名称')
+    createError.value = '项目名称不能为空'
+    ElMessage.warning(createError.value)
     return
   }
   const depPort = String(deployForm.port || '').trim()
   if (depPort && (!/^\d{1,5}$/.test(depPort) || Number(depPort) < 1 || Number(depPort) > 65535)) {
-    ElMessage.warning('部署端口应为 1–65535 的数字（如 8080）')
+    createError.value = '部署端口应为 1–65535 的数字（如 8080）'
+    ElMessage.warning(createError.value)
     return
   }
   const caps = [...selected.value]
   const packs = [...chosenPacks.value]
   const baseline = baselineItems.value.length ? [...baselineSelected.value] : []
-  const p = addProject({
+  const r = await addProject({
+    id,
     name: form.name.trim(),
     kind: form.kind,
     // p.form 存映射后的基线形态（如 桌面端 → Windows桌面）；原始下拉值保留在 kind
@@ -1070,16 +1181,23 @@ function createProject() {
       dataPath: deployForm.dataPath,
     },
   })
-  logAudit('新建项目', p.name, `基线 ${baseline.length}/${baselineItems.value.length}；包：${packs.join('+')}`)
-  notify('项目已创建', 'success', `${p.name}，包 ${packs.join(' + ')}，已选能力 ${caps.length} 条，基线 ${baseline.length}/${baselineItems.value.length}；下一步：登记候选版本`, '/projects')
+  if (!r.ok) {
+    createError.value = errorText(r)
+    ElMessage.error(createError.value)
+    return
+  }
+  const p = r.project || r.data
+  logAudit('新建项目', p.name, `ID ${p.id}；基线 ${baseline.length}/${baselineItems.value.length}；包：${packs.join('+')}`)
+  notify('项目已创建', 'success', `${p.name}（${p.id}），包 ${packs.join(' + ')}，已选能力 ${caps.length} 条，基线 ${baseline.length}/${baselineItems.value.length}；下一步：登记候选版本`, '/projects')
   dialog.value = false
+  form.id = ''
   form.name = ''
   selected.value = []
   openDomains.value = []
   resetPackForm()
   resetBaselineSelection()
   resetDeployForm()
-  ElMessage.success(`已创建：${packs.join(' + ')}${caps.length ? `，已写入 ${caps.length} 条能力` : ''}，基线 ${baseline.length}/${baselineItems.value.length}`)
+  ElMessage.success(`已在服务端创建：${p.id}${caps.length ? `，已写入 ${caps.length} 条能力` : ''}，基线 ${baseline.length}/${baselineItems.value.length}`)
 }
 
 async function copyAsTemplate(row) {
@@ -1095,76 +1213,68 @@ async function copyAsTemplate(row) {
     name = String(r.value || '').trim()
   } catch { return }
   if (!name) { ElMessage.warning('请填写项目名称'); return }
-  const p = cloneProject(row.id, { name, withCandidates: true })
-  if (!p) { ElMessage.error('项目不存在或已被删除'); return }
-  const n = candidates.filter((c) => c.project === p.id).length
-  logAudit('复制项目', p.name, n ? `含候选版本 ${n} 个` : '不含候选版本')
-  notify('项目已复制', 'success', `${p.name}：候选版本 ${n} 个（状态草稿）`, '/projects')
-  ElMessage.success('已复制，候选版本状态为草稿')
+  const r = await cloneProject(row.id, { name })
+  if (!r.ok) { ElMessage.error(errorText(r)); return }
+  const p = r.project || r.data
+  logAudit('复制项目', p.name, `复制自 ${row.id}；候选版本不复制（sha256 全局唯一）`)
+  notify('项目已复制', 'success', `${p.name}（${p.id}）；候选版本需新构建后重新登记`, '/projects')
+  ElMessage.success('已复制到服务端；候选版本需新构建后重新登记（同一 SHA256 全局只能登记一次）')
 }
 
-async function delProject(row) {
-  try {
-    await ElMessageBox.confirm(`删除项目「${row.name}」？其候选版本会一并删除。`, '删除项目', { type: 'warning' })
-  } catch { return }
-  const n = candidates.filter((c) => c.project === row.id).length
-  const ok = removeProject(row.id)
-  if (!ok) { ElMessage.error('项目不存在或已被删除'); return }
-  logAudit('删除项目', row.name, n ? `含候选版本 ${n} 个，30 秒内可撤销` : '30 秒内可撤销')
-  armUndo(`删除项目「${row.name}」${n ? `（含 ${n} 个候选版本）` : ''}`)
-  ElMessage({ type: 'success', message: '已删除（30 秒内可撤销）', duration: 6000, showClose: true })
-}
-
-function doUndo() {
-  const desc = undoable.value
-  const r = undoLast()
-  if (!r.ok) {
-    clearUndoBar()
-    ElMessage.warning(r.message)
+async function createCandidate() {
+  candError.value = ''
+  if (!canEdit.value) {
+    ElMessage.warning(workspace.source === 'local' ? '后端不可用：本地演示模式下写操作已禁用' : '甲方只读：不能登记候选版本')
     return
   }
-  logAudit('撤销', desc || r.message, r.message)
-  notify('已撤销', 'success', desc || r.message, '/projects')
-  clearUndoBar()
-  ElMessage.success('已撤销')
-}
-
-function createCandidate() {
-  if (!candForm.version.trim()) { ElMessage.warning('请填写版本号'); return }
-  const r = addCandidate({
-    project: candForm.project, version: candForm.version.trim(),
-    sha: candForm.sha.trim(), env: candForm.env, note: candForm.note,
+  if (!candForm.project) {
+    candError.value = '请先选择所属项目'
+    ElMessage.warning(candError.value)
+    return
+  }
+  if (!candForm.version.trim()) {
+    candError.value = '版本号不能为空'
+    ElMessage.warning(candError.value)
+    return
+  }
+  if (!shaValid.value) {
+    candError.value = `SHA256 必须是 64 位十六进制（当前 ${(candForm.sha || '').trim().length} 位）`
+    ElMessage.error(candError.value)
+    return
+  }
+  const r = await addCandidate({
+    project: candForm.project,
+    version: candForm.version.trim(),
+    sha: candForm.sha.trim(),
+    env: candForm.env,
+    note: candForm.note,
   })
-  if (!r.ok) { ElMessage.error(r.message); return }
-  logAudit('登记候选版本', r.candidate.version, 'sha=' + (candForm.sha ? candForm.sha.slice(0, 12) + '…' : '未填'))
+  if (!r.ok) {
+    candError.value = errorText(r)
+    ElMessage.error(candError.value)
+    return
+  }
+  logAudit('登记候选版本', r.candidate.version, 'sha=' + candForm.sha.trim().slice(0, 12) + '…')
   notify('候选版本已登记', 'success', r.candidate.version + '，请冻结后再派单', '/projects')
   candDlg.value = false
-  candForm.version = ''; candForm.sha = ''; candForm.note = ''
-  ElMessage.success('已登记')
+  candForm.version = ''
+  candForm.sha = ''
+  candForm.note = ''
+  ElMessage.success('已登记到服务端')
 }
 
-function doFreeze(row) {
-  const r = freezeCandidate(row.id)
-  if (r && r.ok === false) { ElMessage.error(r.message); return }
+async function doFreeze(row) {
+  if (!canEdit.value) {
+    ElMessage.warning('后端不可用：本地演示模式下写操作已禁用')
+    return
+  }
+  const r = await freezeCandidate(row.id)
+  if (!r.ok) {
+    ElMessage.error(errorText(r))
+    return
+  }
   logAudit('冻结候选版本', row.version, row.sha ? row.sha.slice(0, 12) + '…' : '')
   ElMessage.success('已冻结：此后任何改动都必须换新版本')
-}
-
-async function delCandidate(row) {
-  try {
-    await ElMessageBox.confirm(`作废候选版本「${row.version}」？冻结过的只标记被取代，不物理删除。`, '作废候选版本', { type: 'warning' })
-  } catch { return }
-  const r = removeCandidate(row.id)
-  if (!r) { ElMessage.error('候选版本不存在或已被删除'); return }
-  const detail = r === 'superseded' ? '已冻结→标记被取代' : '已删除'
-  logAudit('作废候选版本', row.version, detail + '，30 秒内可撤销')
-  armUndo(r === 'superseded' ? `作废候选版本「${row.version}」（标记被取代）` : `作废候选版本「${row.version}」`)
-  ElMessage({
-    type: 'success',
-    message: r === 'superseded' ? '已作废（30 秒内可撤销）' : '已删除（30 秒内可撤销）',
-    duration: 6000,
-    showClose: true,
-  })
 }
 
 const onboard = [
@@ -1289,4 +1399,16 @@ const onboard = [
   margin-top: 8px; padding: 6px 10px; font-size: 11.5px; line-height: 1.6;
   color: #8a5a00; background: #fff8e6; border-left: 3px solid #e6a23c; border-radius: 4px;
 }
+/* 顶部数据源状态行：来源 / 项目数 / 候选数 / 刷新 */
+.status-line {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px; padding: 8px 12px;
+  background: #fff; border: 1px solid var(--ah-border); border-radius: 8px;
+  font-size: 12.5px;
+}
+.status-meta { color: var(--ah-text-2); }
+.status-err { color: #b26a00; font-size: 12px; line-height: 1.5; }
+/* append-only 删除按钮：disabled 的 el-button 不派发鼠标事件，用 span 承接 tooltip */
+.disabled-wrap { display: inline-block; cursor: not-allowed; }
+.disabled-wrap :deep(.el-button) { pointer-events: none; }
 </style>

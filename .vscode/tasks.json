@@ -1,29 +1,39 @@
-{
+﻿{
   "version": "2.0.0",
   "tasks": [
     {
       "label": "web: dev",
       "type": "shell",
       "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$busy = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue; if ($busy) { $p = Get-Process -Id $busy[0].OwningProcess -ErrorAction SilentlyContinue; Write-Host ''; Write-Host ('[端口冲突] 5173 已被 PID ' + $busy[0].OwningProcess + '（' + $p.ProcessName + '）占用。') -ForegroundColor Yellow; Write-Host '请二选一：' -ForegroundColor Yellow; Write-Host '  1) F5 改选「前端：附加到已运行的 Vite」；' -ForegroundColor Yellow; Write-Host '  2) 运行任务「web: 结束占用 5173 的进程」后重试' -ForegroundColor Yellow; exit 1 }; npm run dev\"",
-      "options": { "cwd": "${workspaceFolder}/web" },
+      "options": {
+        "cwd": "${workspaceFolder}/web"
+      },
       "isBackground": true,
       "problemMatcher": {
         "owner": "vite",
-        "pattern": { "regexp": "^$" },
+        "pattern": {
+          "regexp": "^$"
+        },
         "background": {
           "activeOnStart": true,
           "beginsPattern": "VITE",
           "endsPattern": "Local:"
         }
       },
-      "presentation": { "reveal": "always", "panel": "dedicated" }
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     },
     {
       "label": "web: 结束占用 5173 的进程",
       "type": "shell",
       "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$busy = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue; if (-not $busy) { Write-Host '5173 空闲，无需处理' } else { foreach ($c in $busy) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; Write-Host ('结束 PID ' + $c.OwningProcess + '（' + $p.ProcessName + '）'); Stop-Process -Id $c.OwningProcess -Force } }\"",
       "problemMatcher": [],
-      "presentation": { "reveal": "always", "panel": "dedicated" }
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     },
     {
       "label": "web: build",
@@ -31,7 +41,10 @@
       "script": "build",
       "path": "web",
       "problemMatcher": [],
-      "presentation": { "reveal": "always", "panel": "dedicated" }
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     },
     {
       "label": "web: preview",
@@ -39,7 +52,10 @@
       "script": "preview",
       "path": "web",
       "problemMatcher": [],
-      "presentation": { "reveal": "always", "panel": "dedicated" }
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     },
     {
       "label": "门禁：相对路径",
@@ -52,6 +68,26 @@
       "type": "shell",
       "command": "python scripts/check-standards-baseline.py",
       "problemMatcher": []
+    },
+    {
+      "label": "web: 清理调试浏览器",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-CimInstance Win32_Process -Filter \\\"Name='chrome.exe'\\\" | Where-Object { $_.CommandLine -match '--headless|remote-debugging-port|accepthub-chrome|chrome-debug-profile' } | ForEach-Object { Write-Host ('kill ' + $_.ProcessId); Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Write-Host '调试用浏览器已清理'\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "web: 启动可调试 Chrome（9222）",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"Start-Process (Join-Path $env:ProgramFiles 'Google\\Chrome\\Application\\chrome.exe') -ArgumentList '--remote-debugging-port=9222','--user-data-dir=' + $env:TEMP + '\\\\accepthub-chrome-9222','--no-first-run','--no-default-browser-check','http://127.0.0.1:5173'; Write-Host 'Chrome 已带 9222 启动，F5 选「附加到已开的调试端口 9222」'\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     }
   ]
 }

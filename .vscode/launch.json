@@ -7,6 +7,8 @@
       "request": "launch",
       "url": "http://127.0.0.1:5173",
       "webRoot": "${workspaceFolder}/web",
+      "userDataDir": "${env:TEMP}/accepthub-chrome-debug",
+      "runtimeArgs": ["--no-first-run", "--no-default-browser-check"],
       "sourceMapPathOverrides": {
         "/src/*": "${workspaceFolder}/web/src/*"
       },
@@ -18,6 +20,8 @@
       "request": "launch",
       "url": "http://127.0.0.1:5173",
       "webRoot": "${workspaceFolder}/web",
+      "userDataDir": "${env:TEMP}/accepthub-chrome-debug",
+      "runtimeArgs": ["--no-first-run", "--no-default-browser-check"],
       "sourceMapPathOverrides": {
         "/src/*": "${workspaceFolder}/web/src/*"
       },
@@ -25,11 +29,23 @@
       "smartStep": true
     },
     {
+      "name": "前端：附加到已开的调试端口 9222（兜底）",
+      "type": "chrome",
+      "request": "attach",
+      "port": 9222,
+      "webRoot": "${workspaceFolder}/web",
+      "sourceMapPathOverrides": {
+        "/src/*": "${workspaceFolder}/web/src/*"
+      }
+    },
+    {
       "name": "前端：Edge 调试（端口空闲时用）",
       "type": "msedge",
       "request": "launch",
       "url": "http://127.0.0.1:5173",
       "webRoot": "${workspaceFolder}/web",
+      "userDataDir": "${env:TEMP}/accepthub-edge-debug",
+      "runtimeArgs": ["--no-first-run", "--no-default-browser-check"],
       "sourceMapPathOverrides": {
         "/src/*": "${workspaceFolder}/web/src/*"
       },

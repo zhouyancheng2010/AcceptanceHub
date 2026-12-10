@@ -8,6 +8,7 @@
 #include "api_evidence.h"
 #include "api_intake.h"
 #include "api_orders.h"
+#include "api_projects.h"
 #include "api_review.h"
 
 #include "httplib.h"
@@ -288,8 +289,9 @@ void handle_register(const httplib::Request& req, httplib::Response& res) {
     finish(req, res, nullptr);
     return;
   }
-  if (password.size() < 8 || password.size() > 128) {
-    send_error(res, 422, "密码长度需为 8-128 个字符", "ACC-422-001",
+  // 统一门槛：6-128（与 /auth/password 一致）。6 位是下限，建议 8 位以上。
+  if (password.size() < 6 || password.size() > 128) {
+    send_error(res, 422, "密码长度需为 6-128 个字符（建议 8 位以上）", "ACC-422-001",
                {"密码至少 8 位", "建议同时包含字母、数字、符号"});
     finish(req, res, nullptr);
     return;
@@ -868,7 +870,35 @@ bool loopback_port_in_use(int port) {
 
 }  // namespace
 
+
+#ifdef _WIN32
+// Windows 的 argv 是 ANSI(GBK)；SQLite/文件系统需要 UTF-8。
+// 不转换会导致「中文绝对路径打不开数据库」。
+static std::string win_ansi_to_utf8(const char* s) {
+  if (!s) return std::string();
+  int wn = MultiByteToWideChar(CP_ACP, 0, s, -1, nullptr, 0);
+  if (wn <= 0) return std::string(s);
+  std::wstring w(static_cast<size_t>(wn), L'\0');
+  MultiByteToWideChar(CP_ACP, 0, s, -1, &w[0], wn);
+  int un = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+  if (un <= 1) return std::string();
+  std::string u(static_cast<size_t>(un - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &u[0], un, nullptr, nullptr);
+  return u;
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  // 把 argv 统一转成 UTF-8，后续所有路径（--db/--host/argv[0]）都用转换后的值
+  std::vector<std::string> u8args;
+  u8args.reserve(static_cast<size_t>(argc));
+  for (int i = 0; i < argc; ++i) u8args.push_back(win_ansi_to_utf8(argv[i]));
+  std::vector<char*> u8argv;
+  u8argv.reserve(u8args.size());
+  for (auto& a : u8args) u8argv.push_back(&a[0]);
+  argv = u8argv.data();
+#endif
 #ifdef _WIN32
   // 控制台按 UTF-8 输出中文日志（重定向到文件时也是 UTF-8 字节）
   SetConsoleOutputCP(CP_UTF8);
@@ -944,7 +974,7 @@ int main(int argc, char** argv) {
   }
 
   std::vector<std::string> applied;
-  const std::vector<std::string> migrations = {"001_core.sql", "002_auth.sql", "004_workflow.sql", "003_perf_index.sql"};
+  const std::vector<std::string> migrations = {"001_core.sql", "002_auth.sql", "004_workflow.sql", "003_perf_index.sql", "005_projects.sql"};
   if (!ahdb::migrate(db_dir, migrations, applied, err)) {
     std::fprintf(stderr, "错误：%s\n", err.c_str());
     ahdb::close();
@@ -1009,6 +1039,8 @@ int main(int argc, char** argv) {
   mount_intake(svr);
   mount_evidence(svr);
   mount_review(svr);
+  // D2 项目与授权（项目 / 成员 / 候选版本）
+  mount_projects(svr);
 
   svr.Options(R"(.*)", handle_options);
 
@@ -1024,7 +1056,7 @@ int main(int argc, char** argv) {
     }
     res.set_header("Access-Control-Allow-Origin", "*");
     res.set_header("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.set_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     res.set_header("X-Content-Type-Options", "nosniff");
   });
 

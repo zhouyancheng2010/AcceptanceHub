@@ -10,9 +10,9 @@ CSV 是唯一真源（docs/通用角色能力矩阵_V0.1.csv）；
 「不适用」不计入能力条目：total 含它，stats.defined = total - stats.na。
 
 扩展包（CSV 第 10 列「扩展包」）：
-- 取值白名单：核心 / R9合规 / R10无障碍 / R11平台生态 / R12独立QA / R13维护迁移；
+- 取值白名单：核心 / 合规与隐私 / 无障碍 / 平台生态 / 独立QA / 维护迁移；
 - 旧 CSV 没有该列（或该列为空）时一律按「核心」处理，保证向后兼容；
-- 任意扩展包（R9–R13，含 R13维护迁移）P0 必须 4–6 条，超出即校验失败（控制 P0 总量）；
+- 任意扩展包（R9–R13，含 维护迁移）P0 必须 4–6 条，超出即校验失败（控制 P0 总量）；
 - 角色与包一一对应（核心角色只能进核心包，R9–R13 角色只能进各自包）。
 
 结构门禁：16 角色 × 8 域 = 128 格必须全部有结论（真实能力或显式「不适用」），
@@ -21,7 +21,7 @@ CSV 是唯一真源（docs/通用角色能力矩阵_V0.1.csv）；
 用法：
   python scripts/build-role-matrix.py                  # 全量编译 + 校验（JSON 为全量）
   python scripts/build-role-matrix.py --check          # 只校验不写文件
-  python scripts/build-role-matrix.py --pack R9合规     # 只统计该包（只影响统计输出，JSON 仍为全量）
+  python scripts/build-role-matrix.py --pack 合规与隐私     # 只统计该包（只影响统计输出，JSON 仍为全量）
 """
 import argparse
 import csv
@@ -35,18 +35,34 @@ OUT = ROOT / "web" / "src" / "data" / "role-matrix.json"
 
 NA = "不适用"
 PACK_CORE = "核心"
-PACKS = [PACK_CORE, "R9合规", "R10无障碍", "R11平台生态", "R12独立QA", "R13维护迁移"]
+PACKS = [PACK_CORE, "合规与隐私", "无障碍", "平台生态", "独立QA", "维护迁移"]
 
 CORE_ROLES = ["R1 用户", "R2 验收方", "R3 开发", "R4 甲方", "R5 黑盒", "R6 白盒", "R7 反对者", "R8 运维"]
 PACK_ROLES = {
     PACK_CORE: CORE_ROLES,
-    "R9合规": ["R9 合规隐私", "V13 数据主体"],
-    "R10无障碍": ["R10 无障碍"],
-    "R11平台生态": ["R11 平台生态", "V16 集成方"],
-    "R12独立QA": ["R12 独立QA"],
-    "R13维护迁移": ["V14 后续维护者", "V15 存量迁移"],
+    "合规与隐私": ["R9 合规隐私", "R13 数据主体"],
+    "无障碍": ["R10 无障碍"],
+    "平台生态": ["R11 平台生态", "R16 集成方"],
+    "独立QA": ["R12 独立QA"],
+    "维护迁移": ["R14 后续维护者", "R15 存量迁移"],
 }
-ROLES = [role for pack in PACKS for role in PACK_ROLES[pack]]
+# 角色/视角的显示顺序：核心 R1–R8，然后按包分组（合规 → 无障碍 → 平台 → 独立QA → 维护迁移）
+ROLE_ORDER = [
+    "R1 用户", "R2 验收方", "R3 开发", "R4 甲方", "R5 黑盒", "R6 白盒", "R7 反对者", "R8 运维",
+    "R9 合规隐私", "R13 数据主体",
+    "R10 无障碍",
+    "R11 平台生态", "R16 集成方",
+    "R12 独立QA",
+    "R14 后续维护者", "R15 存量迁移",
+]
+
+
+def order_roles(names):
+    """按 ROLE_ORDER 排序；未列出的角色排在最后（按名称）。"""
+    idx = {n: i for i, n in enumerate(ROLE_ORDER)}
+    return sorted(names, key=lambda n: (idx.get(n, 10_000), n))
+
+ROLES = order_roles([role for pack in PACKS for role in PACK_ROLES[pack]])
 ROLE_PACK = {role: pack for pack, roles in PACK_ROLES.items() for role in roles}
 
 DOMAINS = ["入口与流程", "数据与状态", "权限与安全", "证据与追溯", "质量与性能", "交付与运维", "效果与价值", "协作与沟通"]

@@ -2,7 +2,7 @@
   <div>
     <div class="card">
       <div class="card-h">
-        <b>通用角色能力矩阵（R1–R12 · 5 个包）</b>
+        <b>通用角色能力矩阵（R1–R16 · 6 个包）</b>
         <span class="sub">{{ packSub }}</span>
         <span class="right">
           <template v-if="pack === ALL">
@@ -144,11 +144,11 @@ const ALL = '全部'
 // 包白名单（与 rolepacks / 构建脚本一致）；数据缺 pack 字段时一律降级为「核心」
 const PACKS = [
   { key: '核心', type: 'primary' },
-  { key: 'R9合规', type: 'danger' },
-  { key: 'R10无障碍', type: 'success' },
-  { key: 'R11平台生态', type: 'warning' },
-  { key: 'R12独立QA', type: 'info' },
-      { key: 'R13维护迁移', type: 'warning' },
+  { key: '合规与隐私', type: 'danger' },
+  { key: '无障碍', type: 'success' },
+  { key: '平台生态', type: 'warning' },
+  { key: '独立QA', type: 'info' },
+      { key: '维护迁移', type: 'warning' },
 ]
 const PACK_TYPES = Object.fromEntries(PACKS.map((p) => [p.key, p.type]))
 
@@ -157,11 +157,11 @@ function normPack(v) {
   const s = String(v ?? '').trim()
   if (!s) return '核心'
   const u = s.toUpperCase().replace(/[\s_\-—]+/g, '')
-  if (u.includes('R10')) return 'R10无障碍'
-  if (u.includes('R11')) return 'R11平台生态'
-  if (u.includes('R13')) return 'R13维护迁移'
-    if (u.includes('R12')) return 'R12独立QA'
-  if (u.includes('R9')) return 'R9合规'
+  if (u.includes('R10')) return '无障碍'
+  if (u.includes('R11')) return '平台生态'
+  if (u.includes('R13')) return '维护迁移'
+    if (u.includes('R12')) return '独立QA'
+  if (u.includes('R9')) return '合规与隐私'
   return '核心'
 }
 
@@ -293,7 +293,7 @@ const packSub = computed(() => {
   return `${rn} 个角色 × ${dn} 个能力域 ·「${pack.value}」包 ${kpi.value.total} 条（定义 ${kpi.value.defined} 条 · P0 ${kpi.value.p0} 条）；扩展包按项目开关启用`
 })
 
-const scopeLabel = computed(() => (pack.value === ALL ? '全部包（核心 + R9–R12）' : pack.value))
+const scopeLabel = computed(() => (pack.value === ALL ? '全部包（核心 + R9–R16）' : pack.value))
 
 const heatCols = computed(
   () => `120px repeat(${Math.max(1, domains.value.length)}, minmax(0, 1fr)) 60px`,

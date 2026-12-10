@@ -126,7 +126,7 @@
 
       <div class="card" style="margin: 12px 0; padding: 12px">
         <div class="card-h" style="margin-bottom: 8px; flex-wrap: wrap">
-          <b>视角覆盖（{{ viewCoverage.length }} 视角）</b>
+          <b>视角覆盖（{{ coverage.length }} 视角）</b>
           <el-tag class="pack-on" size="small" type="primary" effect="plain">
             本项目已启用：{{ enabledLabel }}
           </el-tag>
@@ -155,7 +155,7 @@
         <div v-if="disabledPacks.length" class="view-off">
           未启用：{{ disabledPacks.join('、') }}（该项目不涉及，可在项目里打开）
         </div>
-        <div v-else class="view-off all">未启用：无 —— 全部 {{ enabledPacksCount }} 个包已启用，{{ viewCoverage.length }} 个视角全部参与派单</div>
+        <div v-else class="view-off all">未启用：无 —— 全部 {{ enabledPacksCount }} 个包已启用，{{ coverage.length }} 个视角全部参与派单</div>
         <div class="row" style="margin-top: 8px; flex-wrap: wrap; gap: 6px">
           <el-tag v-for="g in GLOBAL_VIEW_TASKS" :key="g.key" size="small" :type="g.blocking ? 'danger' : 'info'" effect="plain">
             {{ g.title }}{{ g.blocking ? '（阻断）' : '' }}

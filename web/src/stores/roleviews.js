@@ -8,7 +8,7 @@ import { dispatches } from '@/data/tasks'
 export const CORE_PACK = '核心'
 
 /** 包的展示顺序；也是 normalizePacks 的输出顺序 */
-export const PACK_ORDER = ['核心', 'R9合规', 'R10无障碍', 'R11平台生态', 'R12独立QA', 'R13维护迁移']
+export const PACK_ORDER = ['核心', '合规与隐私', '无障碍', '平台生态', '独立QA', '维护迁移']
 
 export const VIEWS = [
   { key: 'user', name: '用户', pack: '核心', desc: '我能不能完成这件事（含手机）' },
@@ -20,26 +20,26 @@ export const VIEWS = [
   { key: 'red', name: '反对者', pack: '核心', desc: '这套东西凭什么可信' },
   { key: 'ops', name: '运维', pack: '核心', desc: '出事能不能恢复' },
   // 扩展包视角：包没启用时，这些视角不参与派单
-  { key: 'compliance', name: '合规隐私', pack: 'R9合规', desc: '有没有权利这么做：告知同意、留存删除、共享、许可版权' },
-  { key: 'a11y', name: '无障碍', pack: 'R10无障碍', desc: '键盘、焦点、对比度、读屏、色盲、缩放、动效是否可用' },
-  { key: 'platform', name: '平台生态', pack: 'R11平台生态', desc: '签名与信任、安装卸载、杀软共存、托盘/服务注册、多 OS' },
-  { key: 'qa', name: '独立QA', pack: 'R12独立QA', desc: '独立复核：抽样复跑、证据复算、环境独立性' },
-  { key: 'dataSubject', name: '数据主体', pack: 'R9合规', desc: '我的数据我能不能查、改、删、导出、撤回同意' },
-  { key: 'maintainer', name: '后续维护者', pack: 'R13维护迁移', desc: '接过来能不能读懂、跑起来、改了知道影响面' },
-  { key: 'migration', name: '存量迁移', pack: 'R13维护迁移', desc: '老数据能否升级、断点续跑、回滚到旧版本' },
-  { key: 'integrator', name: '集成方', pack: 'R11平台生态', desc: '按契约接入：OpenAPI、错误码、限流、回调、沙箱' },
+  { key: 'compliance', name: '合规隐私', pack: '合规与隐私', desc: '有没有权利这么做：告知同意、留存删除、共享、许可版权' },
+  { key: 'a11y', name: '无障碍', pack: '无障碍', desc: '键盘、焦点、对比度、读屏、色盲、缩放、动效是否可用' },
+  { key: 'platform', name: '平台生态', pack: '平台生态', desc: '签名与信任、安装卸载、杀软共存、托盘/服务注册、多 OS' },
+  { key: 'qa', name: '独立QA', pack: '独立QA', desc: '独立复核：抽样复跑、证据复算、环境独立性' },
+  { key: 'dataSubject', name: '数据主体', pack: '合规与隐私', desc: '我的数据我能不能查、改、删、导出、撤回同意' },
+  { key: 'maintainer', name: '后续维护者', pack: '维护迁移', desc: '接过来能不能读懂、跑起来、改了知道影响面' },
+  { key: 'migration', name: '存量迁移', pack: '维护迁移', desc: '老数据能否升级、断点续跑、回滚到旧版本' },
+  { key: 'integrator', name: '集成方', pack: '平台生态', desc: '按契约接入：OpenAPI、错误码、限流、回调、沙箱' },
 ]
 
 /** 扩展包视角 → 包 id（原有 8 个视角都属于「核心」） */
 export const VIEW_PACK = {
-  compliance: 'R9合规',
-  a11y: 'R10无障碍',
-  platform: 'R11平台生态',
-  qa: 'R12独立QA',
-  dataSubject: 'R9合规',
-  maintainer: 'R13维护迁移',
-  migration: 'R13维护迁移',
-  integrator: 'R11平台生态',
+  compliance: '合规与隐私',
+  a11y: '无障碍',
+  platform: '平台生态',
+  qa: '独立QA',
+  dataSubject: '合规与隐私',
+  maintainer: '维护迁移',
+  migration: '维护迁移',
+  integrator: '平台生态',
 }
 
 /** 非建造者视角：只有它们能给"可信度"提供独立证据 */

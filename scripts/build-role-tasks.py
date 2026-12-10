@@ -9,7 +9,7 @@
 CSV 是唯一真源；本脚本只做「校验 + 编译」，不反向生成 CSV。
 关联能力ID 会与能力矩阵交叉校验（必须存在、且属于同一角色），防止瞎填。
 
-任务按「扩展包」分组：核心 / R9合规 / R10无障碍 / R11平台生态 / R12独立QA / R13维护迁移。
+任务按「扩展包」分组：核心 / 合规与隐私 / 无障碍 / 平台生态 / 独立QA / 维护迁移。
 「扩展包」列缺省或留空按 核心 处理（兼容无该列的旧表）；JSON 输出 packs 汇总与
 tasks[].pack，stats 增加 byPack。角色白名单 16 个（R1–R12 沿用 + V13–V16 视角），
 每角色必须恰好 4 条；关联能力ID 只允许引用实际存在的同角色能力（不存在即报错）。
@@ -30,21 +30,37 @@ SRC = ROOT / "docs" / "通用角色任务矩阵_V0.1.csv"
 CAP_SRC = ROOT / "docs" / "通用角色能力矩阵_V0.1.csv"
 OUT = ROOT / "web" / "src" / "data" / "role-tasks.json"
 
-ROLES = ["R1 用户", "R2 验收方", "R3 开发", "R4 甲方",
+# 角色/视角的显示顺序：核心 R1–R8，然后按包分组（合规 → 无障碍 → 平台 → 独立QA → 维护迁移）
+ROLE_ORDER = [
+    "R1 用户", "R2 验收方", "R3 开发", "R4 甲方", "R5 黑盒", "R6 白盒", "R7 反对者", "R8 运维",
+    "R9 合规隐私", "R13 数据主体",
+    "R10 无障碍",
+    "R11 平台生态", "R16 集成方",
+    "R12 独立QA",
+    "R14 后续维护者", "R15 存量迁移",
+]
+
+
+def order_roles(names):
+    """按 ROLE_ORDER 排序；未列出的角色排在最后（按名称）。"""
+    idx = {n: i for i, n in enumerate(ROLE_ORDER)}
+    return sorted(names, key=lambda n: (idx.get(n, 10_000), n))
+
+ROLES = order_roles(["R1 用户", "R2 验收方", "R3 开发", "R4 甲方",
          "R5 黑盒", "R6 白盒", "R7 反对者", "R8 运维",
          "R9 合规隐私", "R10 无障碍", "R11 平台生态", "R12 独立QA",
-         "V13 数据主体", "V14 后续维护者", "V15 存量迁移", "V16 集成方"]
+         "R13 数据主体", "R14 后续维护者", "R15 存量迁移", "R16 集成方"])
 ROLE_CODES = {role: role.split(" ", 1)[0] for role in ROLES}
 LEVELS = {"P0", "P1", "P2"}
-PACKS = ["核心", "R9合规", "R10无障碍", "R11平台生态", "R12独立QA", "R13维护迁移"]
+PACKS = ["核心", "合规与隐私", "无障碍", "平台生态", "独立QA", "维护迁移"]
 DEFAULT_PACK = "核心"
 COLUMNS = ["任务ID", "角色", "任务名称", "前置条件", "判据", "证据要求", "级别",
            "关联能力ID", "扩展包"]
 BASE_COLUMNS = COLUMNS[:-1]       # 兼容旧表：无「扩展包」列时全部按 核心 处理
 REQUIRED = COLUMNS[:7]            # 关联能力ID/扩展包 允许留空（未关联 / 缺省核心）
 TASKS_PER_ROLE = 4
-TASK_ID_RE = re.compile(r"^T-(R(?:[1-9]|1[0-2])|V1[3-6])-(\d{2})$")
-CAP_ID_RE = re.compile(r"^(?:R(?:[1-9]|1[0-2])|V1[3-6])-C\d{2}$")
+TASK_ID_RE = re.compile(r"^T-(R\d{1,2})-(\d{2})$")
+CAP_ID_RE = re.compile(r"^R\d{1,2}-C\d{2}$")
 
 
 def load_cap_ids():
@@ -147,7 +163,7 @@ def main() -> int:
         m = TASK_ID_RE.match(tid)
         if not m:
             errors.append(f"第 {i} 行任务ID 格式非法"
-                          f"（应为 T-Rx-NN（x=1..12）或 T-V13..V16-NN）：{tid}")
+                          f"（应为 T-Rx-NN，x=1..16）：{tid}")
         elif role in ROLES and m.group(1) != ROLE_CODES[role]:
             errors.append(f"第 {i} 行任务ID {tid} 与角色「{role}」不匹配")
         if tid in seen:

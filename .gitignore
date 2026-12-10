@@ -53,3 +53,7 @@ desktop.ini
 
 # ---- 临时产物 ----
 tmp-*
+
+# VS Code debug browser profiles
+.vscode/chrome-debug-profile/
+.vscode/edge-debug-profile/
