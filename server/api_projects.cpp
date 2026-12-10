@@ -405,18 +405,21 @@ void handle_projects_create(const httplib::Request& req, httplib::Response& res)
       return;
     }
 
+    // 配额必须在开事务之前检查（WB2-01）：事务内 return 会残留写事务，
+    // 之后所有写操作都会 500（cannot start a transaction within a transaction）
+    {
+      std::string quota_err;
+      if (!check_quota(ctx.tenant_id, "project", 1, quota_err)) {
+        ahbiz::Error qerr = ahbiz::make_error(429, "ACC-429-001", quota_err, {});
+        ahbiz::respond_error(res, qerr);
+        return;
+      }
+    }
+
     exec_or_throw("BEGIN IMMEDIATE");
     bool committed = false;
     try {
       {
-  {
-    std::string quota_err;
-    if (!check_quota(ctx.tenant_id, "project", 1, quota_err)) {
-      ahbiz::Error qerr = ahbiz::make_error(429, "ACC-429-001", quota_err, {});
-      ahbiz::respond_error(res, qerr);
-      return;
-    }
-  }
         ahdb::Stmt ins("INSERT INTO project(id, name, kind, form, created_at) VALUES(?,?,?,?,?)");
         ins.bind(1, id).bind(2, name).bind(3, kind).bind(4, form).bind(5, now);
         while (ins.step()) {

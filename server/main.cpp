@@ -125,6 +125,10 @@ void audit_request(const httplib::Request& req, httplib::Response& res,
   if (ctx && ctx->ok && !ctx->token_id.empty()) {
     detail.set("token_id", ah::Json::text(ctx->token_id));
   }
+  // 429 不写审计（WB2-06）：被限流的请求会把审计刷爆，反而污染审计价值
+  if (res.status == 429) {
+    return;
+  }
   const std::string actor = (ctx && ctx->ok) ? ctx->user_id : "anonymous";
   const std::string role = (ctx && ctx->ok) ? ctx->role : "anon";
   std::string err;
@@ -1187,8 +1191,10 @@ int main(int argc, char** argv) {
     const long long limit = rate_limit_per_min();
     if (limit > 0 && req.path != "/api/v1/health" && req.path != "/api/v1/ops/health") {
       const AuthContext ctx = auth::authenticate(req);
+      // 匿名按 IP 计数：同 NAT 后多人会共享一个桶，给 4 倍额度避免互相拖累（WB2-07）
       const std::string key = ctx.ok ? ("u:" + ctx.user_id) : ("ip:" + req.remote_addr);
-      const int wait = rate_limit_hit(key, limit);
+      const long long eff_limit = ctx.ok ? limit : (limit * 4);
+      const int wait = rate_limit_hit(key, eff_limit);
       if (wait > 0) {
         res.status = 429;
         res.set_header("Retry-After", std::to_string(wait));

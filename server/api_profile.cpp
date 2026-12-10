@@ -16,6 +16,7 @@
 //     detail 只存 token_id + 各字段长度 + 内容哈希（不存整段 JSON，避免把大配置灌进审计链）。
 //   * 错误体统一 {ok:false,error,code,fixes}，成功体 {ok:true,data}。
 #include "api_profile.h"
+#include "tenant.h"
 
 #include <cstddef>
 #include <initializer_list>
@@ -120,10 +121,28 @@ bool is_active_member(const std::string& project_id, const std::string& user_id)
 // 与 api_projects.cpp 的 can_access_project 完全同语义：
 // auth::in_project（admin 全项目 / token 白名单）叠加 project_member，
 // 空白名单的普通账号不再被放行（deny-by-default），成员被移除后立即失效。
+
+// 项目是否落在本次请求的租户范围内（与 api_projects.cpp 同语义）
+bool project_in_tenant_scope(const AuthContext& ctx, const std::string& project_id) {
+  if (ctx.role == "admin") return true;
+  const std::vector<std::string> scope =
+      ahtenant::effective_tenant_scope(ctx.user_id, ctx.tenant_id, false);
+  if (scope.empty()) return false;
+  const std::vector<std::string> owner = ahtenant::project_scope(project_id);
+  for (const auto& t : owner) {
+    for (const auto& sc : scope) {
+      if (t == sc) return true;
+    }
+  }
+  return false;
+}
+
 bool can_access_project(const AuthContext& ctx, const std::string& project_id) {
   if (project_id.empty()) return false;
   if (!project_exists(project_id)) return false;
   if (ctx.role == "admin") return true;
+  // 与 api_projects 保持一致：叠加租户边界（WB2-04 曾漏掉，profile 可跨租户读写）
+  if (!project_in_tenant_scope(ctx, project_id)) return false;
   for (const auto& p : ctx.projects) {
     if (p == "*" || p == project_id) return true;
   }

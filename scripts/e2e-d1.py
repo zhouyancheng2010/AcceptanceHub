@@ -87,6 +87,11 @@ def main():
     check("无 token → 401", st == 401, str(st))
 
     # 5 造数据（项目 / 候选 / 工单 / 第二个用户所属项目）
+    # 另造一个真实账号作为「原提交人」，供复核用例使用（author 必须是真实账号）
+    author_name = "e2e_author_" + uuid.uuid4().hex[:6]
+    st_a, b_a = req("POST", "/api/v1/auth/register",
+                    {"name": author_name, "pass": "E2e@12345", "invite": INVITE})
+    author_uid = (b_a.get("data") or {}).get("uid", "")
     con = sqlite3.connect(DB)
     con.execute("INSERT OR REPLACE INTO project(id,name,kind,form) VALUES('ENG','EngRise','教育','Web')")
     con.execute("INSERT OR REPLACE INTO candidate(id,project_id,version,sha256,built_at,status) "
@@ -97,8 +102,15 @@ def main():
                    VALUES('WO-E2E-001','ENG','E2E 工单：注册接口编码','P0','账号','dev','open',1,
                    '["curl -X POST /api/auth/register"]','JSON 被拒','两种编码都通','["JSON 通过","form 通过"]',
                    '["before","after","command","sha"]')""")
-    # 给该用户开通 ENG 项目（否则 deny-by-default 会 404）
+    # 给该用户开通 ENG 项目：既写令牌，也写项目成员
+    # （新策略下 actor.projects = 令牌 ∩ 有效成员，只改令牌不放成员会被 deny-by-default 拦下）
     con.execute("UPDATE api_token SET project_ids_json='[\"ENG\"]' WHERE user_id=?", (uid,))
+    con.execute(
+        "INSERT OR REPLACE INTO project_member(id, project_id, user_id, role, created_at, created_by) "
+        "VALUES('PM-E2E-A', 'ENG', ?, 'member', '2026-12-10T00:00:00.000Z', 'e2e')", (uid,))
+    con.execute(
+        "INSERT OR REPLACE INTO project_member(id, project_id, user_id, role, created_at, created_by) "
+        "VALUES('PM-E2E-B', 'ENG', ?, 'member', '2026-12-10T00:00:00.000Z', 'e2e')", (author_uid,))
     con.commit()
     con.close()
 
@@ -181,13 +193,13 @@ def main():
 
     # 13 复核：冒名 → 422（R17/红队：reviewer 必须是当前登录用户）
     st, body = req("POST", "/api/v1/reviews",
-                   {"subject": "WO-E2E-001", "author": "AI-1", "reviewer": "AI-1",
+                   {"project": "ENG", "subject": "WO-E2E-001", "author": author_uid, "reviewer": "someone-else",
                     "method": "脚本", "evidence": "sha=abc12345 行数=10", "verdict": "一致"}, token=tok_qs)
-    check("冒名 reviewer → 422", st == 422, str(body.get("code")))
+    check("冒名 reviewer → 422", st == 422, f"{st} {body.get('code')}")
 
-    # 13b 复核：reviewer = 当前用户 且 != author → 200
+    # 13b 复核：reviewer = 当前用户 且 author = 另一个真实账号 → 200
     st, body = req("POST", "/api/v1/reviews",
-                   {"subject": "WO-E2E-001", "author": "AI-1", "reviewer": uid,
+                   {"project": "ENG", "subject": "WO-E2E-001", "author": author_uid, "reviewer": uid,
                     "method": "复跑命令", "evidence": "curl /api/v1/health 返回 200 行数=1", "verdict": "一致"},
                    token=tok_qs)
     check("本人复核 → 200", st == 200, f"{st} {body.get('error','')}")

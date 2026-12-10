@@ -65,7 +65,7 @@ Start-Sleep -Seconds 2
 if (-not $SkipBuild) {
   Step 'build-all（前后端同一 BUILD_ID）' {
     & powershell -NoProfile -ExecutionPolicy Bypass -File 'scripts/build-all.ps1' | Out-Null
-    exit $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
   }
 }
 
@@ -84,11 +84,11 @@ Step '后端就绪（/api/v1/health）' {
   while ((Get-Date) -lt $deadline) {
     try {
       $r = Invoke-WebRequest "http://127.0.0.1:$ApiPort/api/v1/health" -UseBasicParsing -TimeoutSec 3
-      if ($r.StatusCode -eq 200) { Write-Host "  $($r.Content)"; exit 0 }
+      if ($r.StatusCode -eq 200) { Write-Host "  $($r.Content)"; return }
     } catch { }
     Start-Sleep -Milliseconds 400
   }
-  exit 1
+  throw '未就绪'
 }
 
 # ---------- 3 D1 端到端 ----------
@@ -98,19 +98,19 @@ Step 'e2e-d1（25 条：鉴权/工单/证据/复核/改密）' {
   $env:AH_DB = $db
   $env:AH_INVITE = 'AH-REGRESS-INVITE'
   & $py 'scripts/e2e-d1.py'
-  exit $LASTEXITCODE
+  if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
 }
 
 # ---------- 4 D2 端到端 ----------
 Step 'e2e-d2（21 条：项目/候选/成员授权）' {
   & $py 'scripts/e2e-d2.py' --base "http://127.0.0.1:$ApiPort" --db $db --invite 'AH-REGRESS-INVITE'
-  exit $LASTEXITCODE
+  if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
 }
 
 # ---------- 5 审计链 ----------
 Step 'verify-audit（全链复算）' {
   & $py 'scripts/verify-audit.py' --db $db
-  exit $LASTEXITCODE
+  if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
 }
 
 # ---------- 6 前端冒烟 ----------
@@ -120,24 +120,28 @@ if (-not $SkipSmoke) {
     $buildId = (Get-Content 'artifacts/build/build.json' -Raw -Encoding UTF8 | ConvertFrom-Json).build_id
   }
   $env:VITE_API_TARGET = "http://127.0.0.1:$ApiPort"
+  $env:VITE_DEMO_PASS = '293930'   # 冒烟走 ?demo=admin，需要与下面 admin 口令一致
   if ($buildId) { $env:VITE_BUILD_ID = $buildId }
   Start-Process -FilePath 'node' `
     -ArgumentList @('node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', "$WebPort") `
     -WorkingDirectory (Join-Path $root 'web') -WindowStyle Hidden `
     -RedirectStandardOutput 'artifacts/regress/web.out' -RedirectStandardError 'artifacts/regress/web.err' | Out-Null
 
+  # 冒烟需要 admin 账号（demo 自动登录），先确保存在且口令一致
+  & $py 'scripts/reset-password.py' --db $db --user admin --pass '293930' --role admin --create 2>&1 | Out-Null
+
   Step '前端就绪' {
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline) {
-      try { if ((Invoke-WebRequest "http://127.0.0.1:$WebPort/" -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { exit 0 } } catch { }
+      try { if ((Invoke-WebRequest "http://127.0.0.1:$WebPort/" -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { return } } catch { }
       Start-Sleep -Milliseconds 500
     }
-    exit 1
+    throw '前端未就绪'
   }
 
   Step 'smoke-pages（30 页）' {
     & $py 'scripts/smoke-pages.py' --base "http://127.0.0.1:$WebPort" --api "http://127.0.0.1:$ApiPort" --db $db --invite 'AH-REGRESS-INVITE'
-    exit $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
   }
 }
 
@@ -149,6 +153,6 @@ $results | ConvertTo-Json -Depth 4 | Set-Content -Path 'artifacts/regress/summar
 Write-Host "明细: artifacts/regress/summary.json"
 if ($failed.Count -gt 0) {
   Write-Host "`n FAIL $($failed.Count) 项：$($failed.步骤 -join ' / ')" -ForegroundColor Red
-  exit 1
+  throw '未就绪'
 }
 Write-Host "`n ALL REGRESSION PASSED" -ForegroundColor Green

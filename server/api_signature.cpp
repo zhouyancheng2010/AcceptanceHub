@@ -353,14 +353,14 @@ Admission compute_admission(const std::string& project, const std::string& candi
     adm.items.push_back(c);
   }
 
-  // ---------------- 5. 签字人 ≠ 复核人（同候选复核记录的 author）
+  // ---------------- 5. 签字人 ≠ 复核人（比对 review_record.reviewer，而不是 author）
   const int64_t review_total = count_text2(
       "SELECT COUNT(*) FROM review_record WHERE project_id=? AND subject=?", project,
       candidate);
   int64_t review_author_is_signer = 0;
   if (!signer_user_id.empty()) {
     ahdb::Stmt st(
-        "SELECT COUNT(*) FROM review_record WHERE project_id=? AND subject=? AND author=?");
+        "SELECT COUNT(*) FROM review_record WHERE project_id=? AND subject=? AND reviewer=?");
     st.bind(1, project);
     st.bind(2, candidate);
     st.bind(3, signer_user_id);
@@ -649,7 +649,15 @@ void handle_precheck(const httplib::Request& req, httplib::Response& res) {
     data.set("candidate_version", Json(adm.candidate.version));
     data.set("candidate_sha256", Json(adm.candidate.sha256));
     data.set("candidate_status", Json(adm.candidate.status));
-    data.set("signable", Json(adm.ok));
+      // 已签字的候选不再 signable（WB2-10）：否则界面会诱导重复签字（后端会 409，但提示误导）
+  bool already_signed = false;
+  {
+    ahdb::Stmt sq("SELECT 1 FROM signature WHERE candidate_id=? LIMIT 1");
+    sq.bind(1, candidate);
+    already_signed = sq.step();
+  }
+  data.set("signable", Json(adm.ok && !already_signed));
+  data.set("already_signed", Json(already_signed));
     data.set("checked_at", Json(now_iso()));
     data.set("signer_user_id", Json(actor.user_id));
     data.set("signer_role", Json(actor.role));
@@ -754,6 +762,13 @@ void handle_create(const httplib::Request& req, httplib::Response& res) {
     if (kind != "accept" && kind != "reject") {
       error = ahbiz::make_error(422, "ACC-422-001", "kind 非法",
                                 {"kind 只能是 accept / reject"});
+      ahbiz::respond_error(res, error);
+      return;
+    }
+    // kind 与 verdict 必须自洽（WB2-03）：否则可以用 accept+fail 绕过准入却落成 accept
+    if ((kind == "accept") != (verdict == "pass")) {
+      error = ahbiz::make_error(422, "ACC-422-012", "kind 与 verdict 不一致",
+                                {"accept 只能配 pass", "reject 只能配 fail"});
       ahbiz::respond_error(res, error);
       return;
     }

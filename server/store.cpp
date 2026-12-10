@@ -1649,7 +1649,15 @@ bool Store::order_action(const Actor& actor, const std::string& id,
       }
       // 证据必须锚定到本工单：否则可以拿 A 工单的证据给 B 工单交差（红队 A5）
       const std::string ev_target = evidence_target(evidence_id);
-      if (!ev_target.empty() && ev_target != row.id) {
+      if (ev_target.empty()) {
+        error = make_error(
+            422, "ACC-422-004",
+            "该证据没有绑定工单（target 为空），不能作为工单凭证",
+            {"重新上传证据，target 填本工单 ID：" + row.id,
+             "未绑定对象的证据只能用于项目级说明，不能支撑单条工单的结论"});
+        return false;
+      }
+      if (ev_target != row.id) {
         error = make_error(
             422, "ACC-422-003",
             "该证据锚定的对象不是本工单：" + ev_target + "（本工单 " + row.id + "）",
@@ -3086,6 +3094,18 @@ bool Store::create_review(const Actor& actor, const Json& body, Json& data,
       return false;
     }
     reviewer = actor.user_id.empty() ? claimed : actor.user_id;
+  }
+  // author 必须是真实存在的账号（WB2-02）：允许填幽灵 ID 就能伪造「独立复核」
+  {
+    ahdb::Stmt au("SELECT 1 FROM app_user WHERE id=? OR username=? LIMIT 1");
+    au.bind(1, trim_copy(author)).bind(2, trim_copy(author));
+    if (!au.step()) {
+      error = make_error(422, "ACC-422-011",
+                         "author 不是系统中的账号：" + trim_copy(author),
+                         {"author 填原提交人的账号 ID 或用户名",
+                          "不要填不存在的人，否则独立复核无法成立"});
+      return false;
+    }
   }
   if (trim_copy(author) == trim_copy(reviewer)) {
     error = make_error(422, "ACC-422-001", "reviewer 不能等于 author",
