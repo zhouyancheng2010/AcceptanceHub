@@ -16,6 +16,25 @@ import { fileURLToPath, URL } from 'node:url'
  * 以后再从 'element-plus' 根导入别的组件会直接报“未导出”，属于预期行为：
  * 请改为深层入口并在 main.js 注册。
  */
+// ---- BUILD_ID：构建期注入，与后端 AH_BUILD_ID 取同一个 env（DEP-B42）----
+// 本地 dev 若未设置，用 git 短哈希 + 启动时间，保证同一进程内前后端可比对。
+import { execSync } from 'node:child_process'
+
+function resolveBuildId() {
+  if (process.env.VITE_BUILD_ID) return String(process.env.VITE_BUILD_ID)
+  if (process.env.AH_BUILD_ID) return String(process.env.AH_BUILD_ID)
+  let sha = 'nogit'
+  try {
+    sha = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'nogit'
+  } catch { }
+  const d = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`
+  return `${sha}-${stamp}`
+}
+
+const BUILD_ID = resolveBuildId()
+
 const EP_SHIM_ID = 'virtual:acceptancehub-element-plus-shim'
 const EP_SHIM_RESOLVED = '\0' + EP_SHIM_ID
 
@@ -58,6 +77,9 @@ function manualChunks(id) {
 
 export default defineConfig({
   plugins: [vue(), elementPlusEntryShim()],
+  define: {
+    __BUILD_ID__: JSON.stringify(BUILD_ID),
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

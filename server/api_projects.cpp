@@ -765,6 +765,14 @@ void handle_members_remove(const httplib::Request& req, httplib::Response& res) 
       up.bind(1, now).bind(2, ctx.user_id).bind(3, project_id).bind(4, user_id);
       while (up.step()) {
       }
+      // 同事务内撤销该用户全部令牌：被移除成员不得再用旧令牌访问（WB-02）
+      {
+        ahdb::Stmt rv("UPDATE api_token SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
+                      "WHERE user_id=? AND (revoked_at IS NULL OR revoked_at='')");
+        rv.bind(1, user_id);
+        while (rv.step()) {
+        }
+      }
       exec_or_throw("COMMIT");
       committed = true;
     } catch (...) {

@@ -632,7 +632,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import matrix from '@/data/role-matrix.json'
-import { canWrite, logAudit, notify } from '@/stores/app'
+import { canWrite, effectiveRole, logAudit, notify } from '@/stores/app'
 import { CORE_PACK, FACTS, PACKS, enabledPacks, packShort, recommendPacks } from '@/stores/rolepacks'
 import { ACCESS_MODES, DEPLOY_MODES, capabilityBoundary, normalizeDeploy, projectFacts } from '@/stores/workspace'
 import {
@@ -646,7 +646,10 @@ const projects = workspace.projects
 const candidates = workspace.candidates
 
 // 写权限 = 角色可写 + 数据源必须是服务端；离线演示时所有写按钮置灰（提示见顶部黄条）
-const canEdit = computed(() => canWrite.value && workspace.source === 'api')
+// BB-01：项目/候选的写权限只给 admin 与 qs（黑盒/白盒/开发/甲方一律只读）。
+// 服务端已强制 403，这里收敛 UI，避免"能打开表单但提交必失败"的误导。
+const canEditRole = computed(() => ['admin', 'qs'].includes(effectiveRole.value))
+const canEdit = computed(() => canEditRole.value && canWrite.value && workspace.source === 'api')
 
 const tab = ref('cand')
 const dialog = ref(false)

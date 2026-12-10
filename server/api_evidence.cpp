@@ -72,6 +72,16 @@ void handle_upload(const httplib::Request& req, httplib::Response& res) {
   const std::string project = part(req, "project");
   std::string candidate = part(req, "candidate");
   if (candidate.empty()) candidate = part(req, "candidate_id");
+  // BB-03：没有候选版本的证据不成立——追溯链必须锚定到具体版本
+  if (candidate.empty()) {
+    error = ahbiz::make_error(
+        422, "ACC-422-001",
+        "缺少 candidate（候选版本）：证据必须锚定到某个候选版本",
+        {"先登记候选版本，再用返回的候选 ID 上传证据",
+         "若只是临时取证，请先 POST /api/v1/candidates 建立锚点"});
+    ahbiz::respond_error(res, error);
+    return;
+  }
   const std::string target = part(req, "target");
   std::string declared = part(req, "sha256");
   if (declared.empty()) declared = part(req, "declared_sha256");

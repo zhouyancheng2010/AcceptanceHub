@@ -31,6 +31,7 @@ else()
 endif()
 
 # ------------------------------------------------------------------ 服务
+set(AH_BUILD_ID "dev-local" CACHE STRING "Build ID injected by build script (DEP-B42)")
 add_executable(accepthub-server
   main.cpp
   db.cpp
@@ -62,3 +63,6 @@ if(MSVC)
     NOMINMAX
   )
 endif()
+
+# 构建 ID：同一次发布会把同一个值注入前后端（DEP-B42）
+target_compile_definitions(accepthub-server PRIVATE "AH_BUILD_ID=\"${AH_BUILD_ID}\"")

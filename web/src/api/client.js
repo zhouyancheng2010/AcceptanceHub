@@ -83,6 +83,21 @@ export async function request(method, path, body, { timeoutMs = 15000, auth = tr
     if (res.ok && data && data.ok !== false) {
       return { ok: true, data: data.data !== undefined ? data.data : data, status: res.status }
     }
+    // 服务端约定：业务失败也可能是 HTTP 200 + {"ok":false,"code":"ACC-401-00x"}（WB-07）
+    // 只按 HTTP 状态分级会把"密码错误"错判成 unknown，导致会话失效分支永不触发。
+    const bizCode = String((data && data.code) || '')
+    let kind = ''
+    if (bizCode.startsWith('ACC-401')) kind = 'auth'
+    else if (bizCode.startsWith('ACC-403')) kind = 'forbidden'
+    else if (bizCode.startsWith('ACC-404')) kind = 'notfound'
+    else if (bizCode.startsWith('ACC-409')) kind = 'conflict'
+    else if (bizCode.startsWith('ACC-422')) kind = 'invalid'
+    else if (bizCode.startsWith('ACC-429')) kind = 'ratelimit'
+    else if (bizCode.startsWith('ACC-5')) kind = 'server'
+    if (kind) {
+      const msg = (data && data.error) || '请求未通过'
+      return { ok: false, status: res.status, error: msg, code: bizCode, fixes: data.fixes || [], kind, hint: (data.fixes || [])[0] || '' }
+    }
     const cls = classify(res.status, data, null)
     return { ok: false, status: res.status, error: cls.message, code: cls.code, fixes: data.fixes || [], kind: cls.kind, hint: cls.hint }
   } catch (err) {

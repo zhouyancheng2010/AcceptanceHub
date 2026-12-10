@@ -158,6 +158,8 @@ import {
 
 import './styles/theme.css'
 import App from './App.vue'
+import { BUILD_ID, compareBuild } from './utils/build-info'
+import { apiBase } from './api/client' 
 import router from './router'
 import PerfSkeleton from './components/PerfSkeleton.vue'
 
@@ -347,8 +349,64 @@ router.beforeEach(() => {
 router.afterEach(hideSkeleton)
 router.onError(hideSkeleton)
 
+
+// ---- 构建配对闸门（DEP-B42）：前后端不是同一次构建时阻止进入 ----
+// 只提示不阻断等于"知道坏了还让它跑"，契约一变就产生数据错乱。
+async function checkBuildPairing() {
+  let backendId = ''
+  try {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 6000)
+    const res = await fetch(apiBase() + '/health', { signal: ctrl.signal, credentials: 'include' })
+    clearTimeout(timer)
+    const body = await res.json().catch(() => ({}))
+    backendId = (body && body.data && body.data.build_id) || ''
+  } catch (e) {
+    console.warn('[build-pairing] 健康检查失败，跳过配对校验：', e?.message || e)
+    return true
+  }
+  const cmp = compareBuild(BUILD_ID, backendId, { devMode: import.meta.env.DEV })
+  if (cmp.ok) {
+    console.info('[build-pairing] 一致：', BUILD_ID)
+    return true
+  }
+  console.error('[build-pairing]', cmp.reason, cmp)
+  if (!cmp.blocked) {
+    console.warn('[build-pairing] 仅提示：', cmp.reason)
+    return true
+  }
+  showBuildBlock(cmp)
+  return false
+}
+
+function showBuildBlock(cmp) {
+  const host = document.getElementById('app') || document.body
+  host.innerHTML = `
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;padding:24px;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif">
+      <div style="max-width:640px;background:#fff;border-radius:14px;padding:28px 30px;box-shadow:0 20px 60px rgba(0,0,0,.35)">
+        <div style="font-size:20px;font-weight:700;color:#b91c1c;margin-bottom:10px">版本不匹配：前后端不是同一次构建</div>
+        <p style="color:#334155;line-height:1.7;margin:0 0 14px">
+          为防数据错乱，系统已停止进入。请把<b>前后端整套</b>重新安装/部署，不要只更新其中一端。
+        </p>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;color:#334155;margin-bottom:16px">
+          <tr><td style="padding:6px 0;color:#64748b">前端构建</td><td style="padding:6px 0;font-family:ui-monospace,monospace">${cmp.frontend || '（未知）'}</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b">后端构建</td><td style="padding:6px 0;font-family:ui-monospace,monospace">${cmp.backend || '（未知）'}</td></tr>
+        </table>
+        <div style="font-size:12px;color:#64748b;line-height:1.7">
+          自助排查：① 确认部署包是同一个版本（同一 BUILD_ID）；② 升级脚本是否整套替换；
+          ③ 是否只替换了 dist 或只替换了后端二进制。
+        </div>
+        <button onclick="location.reload()" style="margin-top:18px;padding:9px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:14px;cursor:pointer">重新检查</button>
+      </div>
+    </div>`
+}
+
 app.use(router)
-app.mount('#app')
+
+// 先比对构建 ID，不一致则阻断（不挂载应用）
+checkBuildPairing().then((allow) => {
+  if (allow) app.mount('#app')
+})
 
 // dev 兜底：并发改 views 时新增的图标自动补注册（生产环境不做，避免把全量图标打进包里）
 if (import.meta.env.DEV) {

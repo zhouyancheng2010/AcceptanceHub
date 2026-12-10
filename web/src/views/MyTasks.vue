@@ -98,12 +98,13 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { app, effectiveRole, isPreviewing, isClient } from '@/stores/app'
 import { findings, gates, waivers, deliverables, signatures, kpi } from '@/data/mock'
 import { tasks, dispatches } from '@/data/tasks'
 import { workspace } from '@/stores/workspace'
+import { orders as orderItems, loadOrders } from '@/stores/orders'
 
 /** 每组最多展示几行（其余靠数量标签体现，避免一屏看不完） */
 const SHOW_MAX = 4
@@ -124,6 +125,11 @@ const ROLE_LABEL = {
 }
 
 const role = effectiveRole
+onMounted(() => {
+  // 从服务端补齐真实工单；失败时静默（页面对离线有单独提示）
+  loadOrders().catch(() => {})
+})
+
 const roleText = computed(() => ROLE_LABEL[role.value] || role.value || '未知角色')
 const previewRoleText = computed(() => ROLE_LABEL[app.previewRole] || app.previewRole || '—')
 
@@ -199,6 +205,15 @@ const receivedPacks = computed(() => deliverables.filter((d) => d.status === '�
 
 const cut = (list) => list.slice(0, Math.max(SHOW_MAX, 50))
 
+// BB-04：来自后端的真实工单（按当前角色过滤承接角色）
+const myOrders = computed(() => {
+  const r = role.value
+  return (orderItems.value || []).filter((o) => {
+    if (r === 'admin' || r === 'qs') return true
+    return (o.assignee_role || 'dev') === r
+  })
+})
+
 const groups = computed(() => {
   if (role.value === 'admin' || role.value === 'qs') {
     const signRows = cut(pendingSign.value).map((c) => ({
@@ -233,7 +248,27 @@ const groups = computed(() => {
       tagType: g.result === '未达标' ? 'danger' : 'info',
       to: '/gates',
     }))
+    const orderRows = myOrders.value.slice(0, 8).map((o) => ({
+      id: o.id,
+      title: o.title,
+      note: `${o.severity} · ${o.module || '未分类'} · 状态 ${o.status} · 承接 ${o.assignee_role || 'dev'}`,
+      tag: o.status,
+      tagType: o.status === 'verified' ? 'success' : o.status === 'rejected' ? 'danger' : 'warning',
+      to: '/orders',
+    }))
+
+    const orderGroup = {
+      key: 'orders',
+      title: '分配给我的工单（来自服务端）',
+      sub: '这些是后端真实工单：认领 → 提交证据 → 复验通过才算闭环',
+      count: myOrders.value.length,
+      rows: orderRows,
+      tagType: 'warning',
+      empty: '当前没有分配给该角色的工单。',
+    }
+
     return [
+      orderGroup,
       {
         key: 'sign',
         title: '待签字的候选',

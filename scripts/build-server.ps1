@@ -1,4 +1,4 @@
-# build-server.ps1 - one-command build for AcceptanceHub backend
+﻿# build-server.ps1 - one-command build for AcceptanceHub backend
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts/build-server.ps1
@@ -17,6 +17,15 @@ param(
   [switch]$NoNinja,
   [string]$BuildDirectory = ''
 )
+
+
+# ---- BUILD_ID：同一次发布注入前后端（DEP-B42）----
+$gitSha = 'nogit'
+try { $gitSha = (git rev-parse --short HEAD 2>$null); if (-not $gitSha) { $gitSha = 'nogit' } } catch { }
+$stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+if (-not $env:AH_BUILD_ID) { $env:AH_BUILD_ID = "$gitSha-$stamp" }
+$buildId = $env:AH_BUILD_ID
+Write-Host "[build] BUILD_ID : $buildId"
 
 $ErrorActionPreference = 'Stop'
 
@@ -121,7 +130,7 @@ Write-Host "[build] VS         : $vsRoot"
 Write-Host "[build] generator  : $generator"
 Write-Host "[build] config     : $Configuration"
 
-& cmake -S $serverDir -B $buildDir -G $generator "-DCMAKE_BUILD_TYPE=$Configuration"
+& cmake -S $serverDir -B $buildDir -G $generator "-DAH_BUILD_ID=$buildId" "-DCMAKE_BUILD_TYPE=$Configuration"
 if ($LASTEXITCODE -ne 0) {
   throw "cmake configure failed (exit $LASTEXITCODE)"
 }

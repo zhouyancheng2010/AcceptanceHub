@@ -171,6 +171,11 @@ if ("$seed" -match 'admin-ready') {
 if (-not $NoFrontend) {
   Write-Step "启动前端 http://127.0.0.1:$WebPort"
   $env:VITE_API_TARGET = "http://127.0.0.1:$ApiPort"
+  try {
+    $hb = Invoke-WebRequest "http://127.0.0.1:$ApiPort/api/v1/health" -UseBasicParsing -TimeoutSec 4
+    $bb = ($hb.Content | ConvertFrom-Json).data.build_id
+    if ($bb) { $env:VITE_BUILD_ID = $bb; Write-Host "   [i]  前后端 BUILD_ID = $bb" -ForegroundColor DarkGray }
+  } catch { }
   $env:VITE_DEMO_PASS = $AdminPass
   $webOut = 'artifacts\dev\web.out'
   $webErr = 'artifacts\dev\web.err'

@@ -3150,9 +3150,11 @@ Actor actor_from(const std::string& user_id, const std::string& role,
   a.role = role;
   a.token_id = token_id;
   a.projects = projects;
-  // 与骨架 auth::in_project 的 D1 语义对齐：
-  //   admin/qs 全项目；projects 为空表示尚未开通项目授权（放行）。
-  if (a.projects.empty() || role == "admin" || role == "qs") {
+  // 边界判定只能有一处语义（WB-01）：deny-by-default。
+  //   - admin：显式全项目（平台管理员，唯一例外）
+  //   - 其它角色：只认 token 里声明的项目 + 当前有效的 project_member，绝不因"空"而放行
+  //   - projects 为空 => 没有任何项目可访问（访问一律 404）
+  if (role == "admin") {
     sqlite3* db = db_handle();
     if (db) {
       sqlite3_stmt* st = nullptr;
@@ -3164,6 +3166,33 @@ Actor actor_from(const std::string& user_id, const std::string& role,
         }
         sqlite3_finalize(st);
       }
+    }
+    return a;
+  }
+  // 合并"当前有效成员关系"：被移除成员的令牌即使仍声明该项目，也不再生效（WB-02）
+  sqlite3* db = db_handle();
+  if (db && !user_id.empty()) {
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(
+            db,
+            "SELECT project_id FROM project_member WHERE user_id=? "
+            "AND (deleted_at IS NULL OR deleted_at='')",
+            -1, &st, nullptr) == SQLITE_OK) {
+      sqlite3_bind_text(st, 1, user_id.c_str(), -1, SQLITE_TRANSIENT);
+      std::vector<std::string> alive;
+      while (sqlite3_step(st) == SQLITE_ROW) {
+        const unsigned char* p = sqlite3_column_text(st, 0);
+        if (p) alive.emplace_back(reinterpret_cast<const char*>(p));
+      }
+      sqlite3_finalize(st);
+      // 交集：token 声明 ∩ 当前有效成员；两者都为空则无权限
+      std::vector<std::string> kept;
+      for (const auto& pid : a.projects) {
+        for (const auto& k : alive) {
+          if (pid == k) { kept.push_back(pid); break; }
+        }
+      }
+      a.projects.swap(kept);
     }
   }
   return a;

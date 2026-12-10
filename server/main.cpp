@@ -36,6 +36,13 @@
 namespace {
 
 constexpr const char* kVersion = "1.0.0";
+
+// 构建 ID：同一次发布必须把同一个值注入前后端（DEP-B42）。
+// 由构建脚本 -DAH_BUILD_ID=... 传入；未传则为 dev-local（本地开发）。
+#ifndef AH_BUILD_ID
+#define AH_BUILD_ID "dev-local"
+#endif
+constexpr const char* kBuildId = AH_BUILD_ID;
 constexpr int kDefaultPort = 18124;
 constexpr const char* kDefaultHost = "127.0.0.1";
 constexpr const char* kDefaultDb = "data/accepthub.db";
@@ -118,7 +125,14 @@ void audit_request(const httplib::Request& req, httplib::Response& res,
 void finish(const httplib::Request& req, httplib::Response& res, const AuthContext* ctx) {
   if (t_audited) return;
   t_audited = true;
-  audit_request(req, res, ctx);
+  // WB-06：多数处理器传 nullptr，导致业务请求审计全记为 anonymous、没有 token_id。
+  // 这里兜底解析一次令牌，让审计能归因到具体账号与令牌。
+  if (ctx) {
+    audit_request(req, res, ctx);
+    return;
+  }
+  AuthContext parsed = auth::authenticate(req);
+  audit_request(req, res, parsed.ok ? &parsed : nullptr);
 }
 
 // ------------------------------------------------------------------ 鉴权错误
@@ -250,6 +264,7 @@ void handle_health(const httplib::Request& req, httplib::Response& res) {
   }
   ah::Json data = ah::Json::make_object();
   data.set("version", ah::Json::text(kVersion));
+  data.set("build_id", ah::Json::text(kBuildId));
   data.set("db", ah::Json::text("ok"));
   data.set("uptime_s", ah::Json::number(static_cast<double>((ah::mono_ms() - g_started_ms) / 1000)));
   send_ok(res, data);
@@ -544,18 +559,45 @@ void handle_login(const httplib::Request& req, httplib::Response& res) {
       return;
     }
 
+    // 登录响应与令牌必须用同一份项目列表（BB-02）
+    std::string projects_json = "[]";
+    std::vector<std::string> login_projects;
+
     const int64_t ttl_hours = token_ttl_hours();
     const std::string expires_at =
         ttl_hours > 0 ? ah::iso8601_after(ttl_hours * 3600) : std::string();
     {
+      // 登录即写入"当前有效成员项目"，否则新账号拿到空列表会被 deny-by-default 全拒（WB-01 修正后）
+      {
+        ahdb::Stmt q("SELECT project_id FROM project_member WHERE user_id=? "
+                     "AND (deleted_at IS NULL OR deleted_at='') ORDER BY project_id");
+        q.bind(1, row.id);
+        std::vector<std::string> pids;
+        while (q.step()) pids.push_back(q.text(0));
+        if (!pids.empty()) {
+          ah::Json arr = ah::Json::make_array();
+          for (const auto& pid : pids) { arr.push(ah::Json::text(pid)); login_projects.push_back(pid); }
+          projects_json = arr.dump();
+        } else if (row.role == "admin") {
+          ahdb::Stmt q2("SELECT id FROM project ORDER BY id");
+          ah::Json arr2 = ah::Json::make_array();
+          while (q2.step()) {
+            const std::string pid = q2.text(0);
+            arr2.push(ah::Json::text(pid));
+            login_projects.push_back(pid);
+          }
+          projects_json = arr2.dump();
+        }
+      }
       ahdb::Stmt ins(
           "INSERT INTO api_token(id, user_id, project_ids_json, role, token_hash, expires_at, "
-          "revoked_at) VALUES(?, ?, '[]', ?, ?, ?, '')");
+          "revoked_at) VALUES(?, ?, ?, ?, ?, ?, '')");
       ins.bind(1, token_id)
           .bind(2, row.id)
-          .bind(3, row.role)
-          .bind(4, auth::token_hash(token))
-          .bind(5, expires_at);
+          .bind(3, projects_json)
+          .bind(4, row.role)
+          .bind(5, auth::token_hash(token))
+          .bind(6, expires_at);
       while (ins.step()) {
       }
     }
@@ -573,7 +615,7 @@ void handle_login(const httplib::Request& req, httplib::Response& res) {
     data.set("uid", ah::Json::text(row.id));
     data.set("name", ah::Json::text(row.name));
     data.set("role", ah::Json::text(row.role));
-    data.set("projects", string_array({}));
+    data.set("projects", string_array(login_projects));
     send_ok(res, data);
 
     AuthContext ctx;
@@ -910,6 +952,11 @@ int main(int argc, char** argv) {
       print_usage();
       return 0;
     }
+    if (arg == "--build-info") {
+      // 供构建脚本与 CI 校验"前后端同一次构建"（DEP-B42），不打开数据库、不监听端口
+      std::printf("{\"version\":\"%s\",\"build_id\":\"%s\"}\n", kVersion, kBuildId);
+      return 0;
+    }
     if (arg == "--version") {
       std::printf("accepthub-server %s\n", kVersion);
       return 0;
@@ -974,7 +1021,7 @@ int main(int argc, char** argv) {
   }
 
   std::vector<std::string> applied;
-  const std::vector<std::string> migrations = {"001_core.sql", "002_auth.sql", "004_workflow.sql", "003_perf_index.sql", "005_projects.sql"};
+  const std::vector<std::string> migrations = {"001_core.sql", "002_auth.sql", "004_workflow.sql", "003_perf_index.sql", "005_projects.sql", "006_guards.sql"};
   if (!ahdb::migrate(db_dir, migrations, applied, err)) {
     std::fprintf(stderr, "错误：%s\n", err.c_str());
     ahdb::close();
@@ -992,7 +1039,7 @@ int main(int argc, char** argv) {
   } catch (const std::exception&) {
   }
 
-  std::printf("AcceptanceHub server %s\n", kVersion);
+  std::printf("AcceptanceHub server %s  (build %s)\n", kVersion, kBuildId);
   std::printf("  db      : %s\n", opt.db_path.c_str());
   std::printf("  listen  : %s:%d\n", opt.host.c_str(), opt.port);
   std::printf("  migrate :");
