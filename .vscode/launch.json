@@ -1,0 +1,50 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "前端：附加到已运行的 Vite（推荐）",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:5173",
+      "webRoot": "${workspaceFolder}/web",
+      "sourceMapPathOverrides": {
+        "/src/*": "${workspaceFolder}/web/src/*"
+      },
+      "smartStep": true
+    },
+    {
+      "name": "前端：启动 Vite 并调试（端口空闲时用）",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:5173",
+      "webRoot": "${workspaceFolder}/web",
+      "sourceMapPathOverrides": {
+        "/src/*": "${workspaceFolder}/web/src/*"
+      },
+      "preLaunchTask": "web: dev",
+      "smartStep": true
+    },
+    {
+      "name": "前端：Edge 调试（端口空闲时用）",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://127.0.0.1:5173",
+      "webRoot": "${workspaceFolder}/web",
+      "sourceMapPathOverrides": {
+        "/src/*": "${workspaceFolder}/web/src/*"
+      },
+      "preLaunchTask": "web: dev"
+    },
+    {
+      "name": "前端：只启动开发服务器（不挂浏览器）",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", "5173"],
+      "cwd": "${workspaceFolder}/web",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ],
+  "compounds": []
+}

@@ -26,6 +26,8 @@ SCAN_EXT = {".py", ".js", ".cjs", ".mjs", ".ts", ".ps1", ".cmd", ".bat", ".json"
             ".yml", ".yaml", ".md", ".html", ".nsh", ".toml"}
 
 EXCLUDE_DIRS = {"node_modules", "dist", "release", "build", ".git", ".cache", "__pycache__",
+                "artifacts",
+                "chrome-cdp-profile", "profile", "User Data",
                 "evidence", "tools", "source", "_archive", "_pipeline", "_fixes",
                 "third_party", "models", ".venv", "venv"}
 
@@ -76,6 +78,9 @@ def main():
             continue
         rp = rel(p) if p.is_relative_to(ROOT) else str(p)
         if any(part in EXCLUDE_DIRS for part in rp.split("/")):
+            continue
+        # 工具临时产物（评审 agent 的 DOM 转储、Chrome 配置目录）
+        if any(part.startswith("tmp-") or part.startswith("build") for part in rp.split("/")):
             continue
         if any(x in rp for x in EXCLUDE_PATH_PARTS):
             continue

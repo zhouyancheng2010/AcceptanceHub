@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.vite/
+*.local
+
+# 原始大图（5MB+），不纳入仓库；登录背景使用 src/assets/login-bg.jpg
+icos/

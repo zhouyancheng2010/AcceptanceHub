@@ -1,0 +1,143 @@
+{
+  "project": "EngRise",
+  "base": "https://100.123.200.48:5443",
+  "generated_at": "2026-12-10",
+  "generated_by": "AcceptanceHub 部署连通性自检（deploy-smoke.py）+ 人工探测取证",
+  "how_to_take": [
+    "1. 读本文件，按 severity 从 P0 开始",
+    "2. 每条先跑 verify 命令，确认当前失败形态（失败输出就是你的起点证据）",
+    "3. 修改后用同一条命令复跑，变绿再提交",
+    "4. 提交时附：before/after 响应、执行命令、output_sha256、改动文件",
+    "5. 验收方会用同一命令复跑，只认命令输出，不认描述"
+  ],
+  "orders": [
+    {
+      "id": "WO-ENG-001",
+      "title": "注册接口只接受 application/x-www-form-urlencoded，前端发 JSON 导致注册永久失败",
+      "severity": "P0",
+      "module": "账号",
+      "assignee_role": "dev",
+      "status": "open",
+      "blocking": true,
+      "reproduce": [
+        "curl -k -s -X POST https://100.123.200.48:5443/api/auth/register -H 'Content-Type: application/json' -d '{\"name\":\"probe_json_001\",\"pass\":\"Probe@12345\"}'",
+        "curl -k -s -X POST https://100.123.200.48:5443/api/auth/register -H 'Content-Type: application/x-www-form-urlencoded' --data-urlencode 'name=probe_form_001' --data-urlencode 'pass=Probe@12345'"
+      ],
+      "actual": "JSON 请求返回 {\"ok\":false,\"error\":\"用户名至少 2 个字符\"}（name 明明是 13 位）；form-urlencoded 返回 {\"ok\":true,\"uid\":\"u_6e1afb24a7f713b4\"}",
+      "expected": "两种编码都能注册成功；或前端改为发送 form-urlencoded；错误提示必须与真实原因一致（不能把编码问题报成用户名长度问题）",
+      "acceptance": [
+        "JSON 请求注册新账号返回 ok:true",
+        "form-urlencoded 请求注册新账号返回 ok:true",
+        "同一用户名重复注册返回明确的「已存在」而不是长度错误"
+      ],
+      "evidence_required": ["before: 两条 curl 的原始输出", "after: 同样两条命令的输出", "改动文件清单"],
+      "note": "这是排查探针账号 probeuser01 时发现的；该类错误提示会误导所有排障。"
+    },
+    {
+      "id": "WO-ENG-002",
+      "title": "注册与登录读取的账号集合不一致：同一用户名「已占用」却「不存在」",
+      "severity": "P0",
+      "module": "账号",
+      "assignee_role": "dev",
+      "status": "open",
+      "blocking": true,
+      "reproduce": [
+        "curl -k -s -X POST https://100.123.200.48:5443/api/auth/register -H 'Content-Type: application/x-www-form-urlencoded' --data-urlencode 'name=13510513995' --data-urlencode 'pass=***(已脱敏)'",
+        "curl -k -s -X POST https://100.123.200.48:5443/api/auth/login -H 'Content-Type: application/json' -d '{\"name\":\"13510513995\",\"pass\":\"***(已脱敏)\"}'"
+      ],
+      "note_redacted": "复现命令中的口令已脱敏；实际口令仅存于内部记录，不在仓库与构建产物中",
+      "actual": "第 1 条：{\"ok\":false,\"error\":\"这个用户名已被占用\"}；第 2 条：{\"ok\":false,\"error\":\"账号不存在\"}",
+      "expected": "注册判重与登录查询必须读同一张表、同一字段、同一过滤条件；要么都认为存在，要么都不存在",
+      "acceptance": [
+        "注册判重与登录查询使用同一数据源（可指到同一 SQL/DAO）",
+        "已存在账号：登录返回密码错误类信息，而不是「账号不存在」",
+        "不存在账号：注册可成功，登录返回「不存在」"
+      ],
+      "evidence_required": ["两条命令的 before/after 输出", "注册与登录各自的查询语句或 DAO 代码位置"],
+      "note": "疑似写两张表，或登录带了 status 过滤。这条不修，用户永远无法登录且无法自救。"
+    },
+    {
+      "id": "WO-ENG-003",
+      "title": "登录前先做健康探测，探测抖动即判「后端未启动」，真实错误永远看不到",
+      "severity": "P0",
+      "module": "登录体验",
+      "assignee_role": "dev",
+      "status": "open",
+      "blocking": true,
+      "reproduce": [
+        "连续执行 6 次：curl -k -s -o /dev/null -w '%{http_code} %{time_total}s\\n' https://100.123.200.48:5443/api/health",
+        "curl -k -s -X POST https://100.123.200.48:5443/api/auth/login -H 'Content-Type: application/json' -d '{\"name\":\"nonexistent_x\",\"pass\":\"x\"}'"
+      ],
+      "actual": "health 6 次中 1 次 TLS 重置（SSL EOF，5.08s），其余 0.73–1.05s；登录接口本身 200 且返回明确的「账号不存在」；但前端 Yh() 只重试 2 次 × 2.5s，抖动即抛「后端服务未启动：请先启动 engserver」",
+      "expected": "登录请求直接发出，不做前置健康探测；健康仅用于状态展示；health 超时 ≥5s 且允许 3 次退避重试",
+      "acceptance": [
+        "登录函数中不再调用 health 探测（代码可证）",
+        "后端不可达时，错误文案能区分：网络不可达 / 网关 5xx / 路径 404 / 鉴权 401 / 契约 422",
+        "删除 localStorage 中残留 apiBase 后仍能登录（不依赖旧缓存）"
+      ],
+      "evidence_required": ["登录相关代码片段（证明无 health 调用）", "弱网/抖动下仍拿到真实错误码的截图", "错误文案清单"],
+      "note": "这条是用户看到「后端未启动」的直接原因，但后端一直是活的。"
+    },
+    {
+      "id": "WO-ENG-004",
+      "title": "账号体系分裂 + 客户端存明文口令",
+      "severity": "P1",
+      "module": "账号",
+      "assignee_role": "dev",
+      "status": "open",
+      "blocking": true,
+      "reproduce": [
+        "浏览器控制台执行：JSON.stringify(Object.keys(localStorage).filter(k=>/user|auth|api/i.test(k)))",
+        "在登录页 F12 → Application → Local Storage，查看是否存在含账号/口令的键（如 ees:users）"
+      ],
+      "actual": "前端 localStorage 内保存账号集合（含口令），服务端另有一套账号；网页注册的账号桌面版不认，反之亦然",
+      "expected": "账号唯一真源在服务端；客户端只存 token 与偏好，不存口令；存量本地账号一次性迁移（强制改密）",
+      "acceptance": [
+        "localStorage / IndexedDB / cookie（非 httpOnly）中检索不到任何口令字段",
+        "同一账号在 Web 与桌面端都能登录",
+        "存量本地账号有迁移路径且迁移幂等"
+      ],
+      "evidence_required": ["localStorage 键值与内容截图（口令打码）", "服务端 users 表结构", "迁移脚本与执行记录"],
+      "note": "对应 DEP-B34/B37；这也是我们自己在验收平台里要守的规则。"
+    },
+    {
+      "id": "WO-ENG-005",
+      "title": "HTTPS 连接偶发 TLS 重置（SSL EOF），影响所有 /api 请求",
+      "severity": "P1",
+      "module": "部署/反代",
+      "assignee_role": "dev",
+      "status": "open",
+      "blocking": false,
+      "reproduce": [
+        "for i in 1..10: openssl s_client -connect 100.123.200.48:5443 -servername 100.123.200.48 </dev/null 2>&1 | grep -E 'CONNECTED|error'",
+        "for i in 1..10: curl -k -o /dev/null -w '%{http_code} %{time_connect}s %{time_total}s\\n' https://100.123.200.48:5443/api/health"
+      ],
+      "actual": "10 次中约 1–2 次握手被重置；偶发耗时 4–5s",
+      "expected": "TLS 握手成功率高（≥99%）、P95 建连 <300ms；反代与后端保持长连接，避免每次重建",
+      "acceptance": [
+        "100 次探测成功 ≥99 次",
+        "P95 time_total ≤ 800ms",
+        "无 SSL EOF 记录（或明确说明是限流/防爆破机制导致并调参）"
+      ],
+      "evidence_required": ["探测脚本输出（100 次统计）", "反代配置片段", "NAS 上 CPU/连接数监控截图"],
+      "note": "可能是 NAS 反代限流、Tailscale 中继抖动或后端 worker 数不足；需现场确认。"
+    },
+    {
+      "id": "WO-ENG-006",
+      "title": "清理探针账号（我方探测产生）",
+      "severity": "P2",
+      "module": "数据清理",
+      "assignee_role": "dev",
+      "status": "open",
+      "blocking": false,
+      "reproduce": [
+        "登录接口查询：curl -k -s -X POST https://100.123.200.48:5443/api/auth/login -H 'Content-Type: application/json' -d '{\"name\":\"probeuser01\",\"pass\":\"Probe@12345\"}'"
+      ],
+      "actual": "该账号存在（uid u_6e1afb24a7f713b4），是我方排查「注册接口编码」时创建",
+      "expected": "删除该账号及其关联数据；若保留，请在验收记录中登记为测试账号",
+      "acceptance": ["probeuser01 登录返回「账号不存在」", "无关联脏数据"],
+      "evidence_required": ["删除前后两次登录查询输出"],
+      "note": "我方主动登记，避免给被测系统留垃圾数据。"
+    }
+  ]
+}

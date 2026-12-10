@@ -1,0 +1,57 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "web: dev",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$busy = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue; if ($busy) { $p = Get-Process -Id $busy[0].OwningProcess -ErrorAction SilentlyContinue; Write-Host ''; Write-Host ('[端口冲突] 5173 已被 PID ' + $busy[0].OwningProcess + '（' + $p.ProcessName + '）占用。') -ForegroundColor Yellow; Write-Host '请二选一：' -ForegroundColor Yellow; Write-Host '  1) F5 改选「前端：附加到已运行的 Vite」；' -ForegroundColor Yellow; Write-Host '  2) 运行任务「web: 结束占用 5173 的进程」后重试' -ForegroundColor Yellow; exit 1 }; npm run dev\"",
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "vite",
+        "pattern": { "regexp": "^$" },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "VITE",
+          "endsPattern": "Local:"
+        }
+      },
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "web: 结束占用 5173 的进程",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$busy = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue; if (-not $busy) { Write-Host '5173 空闲，无需处理' } else { foreach ($c in $busy) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; Write-Host ('结束 PID ' + $c.OwningProcess + '（' + $p.ProcessName + '）'); Stop-Process -Id $c.OwningProcess -Force } }\"",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "web: build",
+      "type": "npm",
+      "script": "build",
+      "path": "web",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "web: preview",
+      "type": "npm",
+      "script": "preview",
+      "path": "web",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "门禁：相对路径",
+      "type": "shell",
+      "command": "python scripts/check-relative-paths.py",
+      "problemMatcher": []
+    },
+    {
+      "label": "门禁：标准基线",
+      "type": "shell",
+      "command": "python scripts/check-standards-baseline.py",
+      "problemMatcher": []
+    }
+  ]
+}

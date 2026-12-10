@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <!-- 单一光源：左上偏亮，四周收暗 -->
+    <radialGradient id="base" cx="0.34" cy="0.26" r="1.05">
+      <stop offset="0" stop-color="#1b3f7d"/>
+      <stop offset="0.38" stop-color="#112a54"/>
+      <stop offset="0.72" stop-color="#0a1730"/>
+      <stop offset="1" stop-color="#050a14"/>
+    </radialGradient>
+
+    <!-- 唯一主光（品牌蓝），大而柔 -->
+    <radialGradient id="light" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3b7bff" stop-opacity="0.55"/>
+      <stop offset="0.42" stop-color="#2f6bff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#2f6bff" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 副光（冷青），极弱，只为右下不死黑 -->
+    <radialGradient id="cool" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 单层网格（不做双层，避免摩尔纹） -->
+    <pattern id="grid" width="120" height="120" patternUnits="userSpaceOnUse">
+      <path d="M120 0H0V120" fill="none" stroke="#a9c6f5" stroke-opacity="0.075" stroke-width="1"/>
+    </pattern>
+
+    <filter id="soft" x="-45%" y="-45%" width="190%" height="190%">
+      <feGaussianBlur stdDeviation="110"/>
+    </filter>
+
+    <!-- 细噪点：消除渐变色带 -->
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.035"/></feComponentTransfer>
+    </filter>
+
+    <radialGradient id="vig" cx="0.5" cy="0.46" r="0.75">
+      <stop offset="0.55" stop-color="#03060d" stop-opacity="0"/>
+      <stop offset="1" stop-color="#03060d" stop-opacity="0.62"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#base)"/>
+
+  <!-- 光 -->
+  <g filter="url(#soft)">
+    <ellipse cx="430" cy="180" rx="640" ry="460" fill="url(#light)"/>
+    <ellipse cx="1680" cy="1000" rx="620" ry="420" fill="url(#cool)"/>
+  </g>
+
+  <!-- 网格 -->
+  <rect width="1920" height="1080" fill="url(#grid)"/>
+
+  <!-- 一处克制的结构线索：同心环（证据链意象，透明度极低） -->
+  <g fill="none" stroke="#9fc0f2" stroke-opacity="0.10">
+    <circle cx="1620" cy="900" r="230" stroke-width="1"/>
+    <circle cx="1620" cy="900" r="330" stroke-width="1" stroke-dasharray="4 12" stroke-opacity="0.07"/>
+  </g>
+
+  <rect width="1920" height="1080" filter="url(#grain)" opacity="0.5"/>
+  <rect width="1920" height="1080" fill="url(#vig)"/>
+</svg>

@@ -1,0 +1,55 @@
+# ---- 依赖与构建产物 ----
+node_modules/
+web/node_modules/
+web/dist/
+web/.vite/
+server/build/
+server/build*/
+build/
+dist/
+release/
+
+# ---- 运行/测试数据（体积大、含本机路径）----
+artifacts/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# ---- 可执行与符号 ----
+*.exe
+*.dll
+*.pdb
+*.obj
+*.ilk
+*.lib
+*.exp
+*.old
+
+# ---- 浏览器调试画像（含第三方扩展与盘符路径）----
+artifacts/chrome-cdp-profile/
+**/optimization_guide_model_store/
+**/Default/Extensions/
+
+# ---- 本地环境与密钥 ----
+.env
+.env.local
+*.local
+*.pem
+*.key
+*.pfx
+*.cer
+
+# ---- 编辑器与系统 ----
+.vs/
+.idea/
+*.user
+*.swp
+*~
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- 临时产物 ----
+tmp-*
