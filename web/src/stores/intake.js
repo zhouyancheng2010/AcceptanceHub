@@ -15,11 +15,12 @@
 import { computed, reactive } from 'vue'
 import { get, post, probe, setToken, withCursor } from '@/api/client'
 import { session } from '@/auth/session'
+import { workspace } from '@/stores/workspace'
 
 const PAGE_LIMIT = 50
 
 /** 当前项目（loadAll 时写入；各 add* 未显式传 project 时使用） */
-let activeProject = 'ENG'
+let activeProject = ''  // 空=未解析；由 loadAll 从服务端项目列表解析
 
 /** 离线提示（页面顶部原样展示） */
 export const OFFLINE_NOTICE = '后端不可用：当前为只读，资料已从页面清空'
@@ -252,8 +253,16 @@ function mergeInto(target, list) {
  * @param {string} project 项目 ID（如 ENG）
  * @returns {Promise<{ok:boolean, offline?:boolean, error?:string, fixes?:string[]}>}
  */
-export async function loadAll(project = 'ENG') {
-  const p = trim(project) || 'ENG'
+export async function loadAll(project = '') {
+  // 项目来自服务端列表（黑盒 BB2-01）：为空则退回第一个可用项目，绝不用演示项目
+  const wanted = trim(project)
+  const p = wanted && (workspace.projects || []).some((x) => x.id === wanted) ? wanted : (workspace.projects?.[0]?.id || '')
+  if (!p) {
+    intake.error = '当前没有任何可访问的项目：请先在「项目与候选」里创建或加入项目'
+    intake.offline = false
+    intake.cases = []; intake.envs = []; intake.runs = []; intake.handovers = []; intake.reviews = []
+    return { ok: false, error: intake.error, fixes: ['到 /projects 创建项目'] }
+  }
   activeProject = p
   intake.project = p
   intake.loading = true

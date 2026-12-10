@@ -28,7 +28,16 @@
         <el-tag size="small" effect="plain" :type="role === 'client' ? 'info' : 'primary'">
           当前角色：{{ roleLabel }}
         </el-tag>
-        <el-tag size="small" effect="plain" type="info">项目：{{ project }}</el-tag>
+        <el-select
+      v-if="projectOptions.length > 1"
+      :model-value="project"
+      size="small"
+      style="width: 200px"
+      @change="switchProject"
+    >
+      <el-option v-for="p in projectOptions" :key="p.id" :label="p.name + '（' + p.id + '）'" :value="p.id" />
+    </el-select>
+    <el-tag v-else size="small" effect="plain" type="info">项目：{{ project || '无' }}</el-tag>
         <el-tag size="small" effect="plain" :type="state.offline ? 'danger' : 'success'">
           后端状态：{{ state.offline ? '离线' : '在线' }}
         </el-tag>
@@ -96,7 +105,8 @@
         </el-select>
         <el-button v-if="hasFilter" size="small" text type="primary" @click="resetFilters">清空筛选</el-button>
         <span class="spacer"></span>
-        <span class="hint">共 {{ filtered.length }} / 已加载 {{ state.items.length }} 条 · 点任意一行查看复现命令与提交记录</span>
+        <span class="hint" v-if="state.error">加载失败：{{ state.error }}</span>
+      <span class="hint" v-else>共 {{ filtered.length }} / 已加载 {{ state.items.length }} 条 · 点任意一行查看复现命令与提交记录</span>
       </div>
 
       <el-table
@@ -422,6 +432,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import EmptyState from '@/components/EmptyState.vue'
 import { app, effectiveRole, logAudit, notify } from '@/stores/app'
 import { session } from '@/auth/session'
+import { currentProjectId } from '@/stores/workspace'
+import { workspace } from '@/stores/workspace'
 import {
   ROLE_LABEL,
   STATUSES,
@@ -452,7 +464,13 @@ const stats = orderStats
 const role = computed(() => effectiveRole.value || '')
 const roleLabel = computed(() => ROLE_LABEL[role.value] || role.value || '未登录')
 const userName = computed(() => session.user?.name || session.user?.username || '未署名')
-const project = computed(() => app.project || 'ENG')
+// 项目来自服务端项目列表；为空表示没有可访问项目（不要退化成演示项目）
+const project = computed(() => state.project || currentProjectId(app.project) || '')
+const projectOptions = computed(() => workspace.projects || [])
+function switchProject(id) {
+  app.project = id
+  load()
+}
 
 function roleLabelOf(r) {
   return ROLE_LABEL[r] || r || '—'

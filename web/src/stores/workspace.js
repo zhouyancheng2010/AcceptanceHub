@@ -1217,3 +1217,14 @@ export const steps = computed(() => {
 })
 
 export const doneCount = computed(() => steps.value.filter((s) => s.done).length)
+
+/**
+ * 当前项目 ID：优先用户选中的 app.project，其次服务端返回的第一个项目。
+ * 空字符串表示「当前没有可用项目」——调用方必须显式处理（不要退化成演示项目）。
+ */
+export function currentProjectId(preferred) {
+  const want = String(preferred || '').trim()
+  if (want && (workspace.projects || []).some((p) => p.id === want)) return want
+  const first = (workspace.projects || [])[0]
+  return first ? first.id : ''
+}

@@ -19,6 +19,7 @@
 import { computed, reactive } from 'vue'
 import rawData from '@/data/work-orders.json'
 import { get, post, probe, withCursor, setToken } from '@/api/client'
+import { currentProjectId } from '@/stores/workspace'
 import { session } from '@/auth/session'
 
 /** 全部合法状态 */
@@ -166,6 +167,7 @@ function normalizeOrder(o) {
 
 /** 页面唯一数据源：items 来自后端（或离线示例），next_cursor 用于游标分页 */
 export const orderState = reactive({
+  project: '',
   items: [],
   next_cursor: '',
   loading: false,
@@ -236,7 +238,19 @@ function mergeOrder(data) {
  *   - severity 服务端契约未提供，按返回结果在客户端过滤（如需全局按严重度筛选请分页拉全后再统计）
  * @returns {Promise<{ok:boolean, items?:any[], next_cursor?:string, offline?:boolean, error?:string, kind?:string, fixes?:string[]}>}
  */
-export async function loadOrders({ project = 'ENG', status = '', severity = '', assignee = '', cursor = '' } = {}) {
+export async function loadOrders({ project = '', status = '', severity = '', assignee = '', cursor = '' } = {}) {
+  // 项目来自服务端列表（workspace），不再写死演示项目 ENG（黑盒 BB2-01/02）
+  const wanted = String(project || '').trim()
+  const resolved = currentProjectId(wanted)
+  if (!resolved) {
+    orderState.items = []
+    orderState.next_cursor = ''
+    orderState.error = '当前没有任何可访问的项目：请先在「项目与候选」里创建或加入项目'
+    orderState.offline = false
+    return { ok: false, error: orderState.error, fixes: ['到 /projects 创建项目', '或让管理员把你加入项目'] }
+  }
+  orderState.project = resolved
+  project = resolved
   orderState.loading = true
   orderState.error = ''
   try {
