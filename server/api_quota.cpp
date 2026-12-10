@@ -809,9 +809,79 @@ void handle_check(const httplib::Request& req, httplib::Response& res) {
 
 }  // namespace
 
+
+// ------------------------------------------------------------------ 账单口径（第三层）
+// 按月汇总该租户的用量与限额，供对账/开票参考（不是法律账单）。
+void handle_billing(const httplib::Request& req, httplib::Response& res) {
+  AuthContext ctx = auth::authenticate(req);
+  if (!ctx.ok) {
+    ahbiz::respond_error(res, ahbiz::make_error(401, "ACC-401-001", "缺少有效令牌",
+                                               {"在 Authorization: Bearer <token> 中携带令牌"}));
+    return;
+  }
+  std::string month = ahbiz::query_param(req, "month", "");
+  if (month.empty()) {
+    const std::string now = ah::now_iso8601();
+    month = now.substr(0, 7);  // YYYY-MM
+  }
+  if (month.size() != 7 || month[4] != '-') {
+    ahbiz::respond_error(res, ahbiz::make_error(422, "ACC-422-001", "month 格式应为 YYYY-MM",
+                                               {"示例：?month=2026-12"}));
+    return;
+  }
+
+  ahbiz::Json metrics = ahbiz::Json::array();
+  const char* names[] = {"project", "order", "evidence_mb", "run", "signature", "api_calls_day"};
+  for (const char* m : names) {
+    const MetricView view = view_metric(ctx.tenant_id, m);
+    ahbiz::Json it = ahbiz::Json::object();
+    it.set("metric", ahbiz::Json(view.metric));
+    it.set("used", ahbiz::Json(view.used));
+    it.set("limit", ahbiz::Json(static_cast<double>(view.limit)));
+    it.set("unlimited", ahbiz::Json(view.unlimited));
+    it.set("over", ahbiz::Json(view.exceeded));
+    it.set("unit", ahbiz::Json(view.unit));
+    metrics.push_back(it);
+  }
+
+  // 当月按天事件（来自 audit_event，仅统计可归因到本租户账号的）
+  ahbiz::Json days = ahbiz::Json::array();
+  sqlite3* db = db_handle();
+  if (db) {
+    sqlite3_stmt* st = nullptr;
+    const std::string sql =
+        "SELECT substr(at,1,10) d, COUNT(*) c FROM audit_event "
+        "WHERE action='api.request' AND substr(at,1,7)=? "
+        "AND actor IN (SELECT user_id FROM tenant_member WHERE tenant_id=? AND deleted_at='') "
+        "GROUP BY d ORDER BY d";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+      sqlite3_bind_text(st, 1, month.c_str(), -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(st, 2, ctx.tenant_id.c_str(), -1, SQLITE_TRANSIENT);
+      while (sqlite3_step(st) == SQLITE_ROW) {
+        ahbiz::Json d = ahbiz::Json::object();
+        const unsigned char* p0 = sqlite3_column_text(st, 0);
+        d.set("day", ahbiz::Json(p0 ? reinterpret_cast<const char*>(p0) : ""));
+        d.set("api_calls", ahbiz::Json(static_cast<double>(sqlite3_column_int64(st, 1))));
+        days.push_back(d);
+      }
+      sqlite3_finalize(st);
+    }
+  }
+
+  ahbiz::Json data = ahbiz::Json::object();
+  data.set("tenant_id", ahbiz::Json(ctx.tenant_id));
+  data.set("month", ahbiz::Json(month));
+  data.set("generated_at", ahbiz::Json(ah::now_iso8601()));
+  data.set("metrics", metrics);
+  data.set("daily_api_calls", days);
+  data.set("note", ahbiz::Json("用量口径见 docs/配额接入说明_V0.1.md；本接口供对账参考，不是法律账单"));
+  ahbiz::respond_ok(res, data);
+}
+
 void mount_quota(httplib::Server& svr) {
   svr.Get("/api/v1/quota", handle_get_quota);
   svr.Put("/api/v1/quota", handle_put_quota);
   svr.Get("/api/v1/quota/usage", handle_usage);
+  svr.Get("/api/v1/quota/billing", handle_billing);
   svr.Post("/api/v1/quota/check", handle_check);
 }

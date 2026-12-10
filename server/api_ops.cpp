@@ -1,3 +1,5 @@
+#include <iomanip>
+#include <sstream>
 // api_ops.cpp — 运维面：健康自检 / 备份 / Prometheus 指标
 //
 // 路由（全部相对路径，响应内不出现任何绝对路径）：
@@ -1009,6 +1011,96 @@ void handle_metrics(const httplib::Request& req, httplib::Response& res) {
 
 }  // namespace
 
+
+// ------------------------------------------------------------------ 告警（第三层）
+// 把「什么时候该有人管」变成可查询的规则：磁盘、库可写、备份新鲜度、审计尾。
+// 仅 admin/qs 可读（告警会暴露运行细节）。
+void handle_alerts(const httplib::Request& req, httplib::Response& res) {
+  AuthContext ctx = auth::authenticate(req);
+  if (!ctx.ok) {
+    auth_error(res, ctx);
+    return;
+  }
+  if (!auth::has_role(ctx, {"admin", "qs"})) {
+    send_error(res, 403, "只有 admin/qs 可以查看告警", "ACC-403-001",
+               {"用 admin 或 qs 账号登录后重试"});
+    return;
+  }
+
+  int critical = 0, warning = 0;
+  std::string items;  // 手工拼 JSON 数组（本文件不依赖 ahbiz::Json）
+  auto push = [&](const std::string& code, const std::string& level,
+                  const std::string& message, const std::string& action) {
+    if (!items.empty()) items += ",";
+    items += "{\"code\":\"" + code + "\",\"level\":\"" + level +
+             "\",\"message\":\"" + message + "\",\"action\":\"" + action + "\"}";
+    if (level == "critical") ++critical;
+    else if (level == "warning") ++warning;
+  };
+
+  // 1 磁盘
+  try {
+    std::error_code ec;
+    const auto si = std::filesystem::space(".", ec);
+    if (!ec) {
+      const double gb = static_cast<double>(si.available) / (1024.0 * 1024.0 * 1024.0);
+      std::ostringstream os;
+      os << std::fixed << std::setprecision(1) << gb;
+      if (gb < 1.0) push("disk_critical", "critical", "可用磁盘不足 1GB（" + os.str() + "GB）", "清理日志/备份或扩容");
+      else if (gb < 5.0) push("disk_low", "warning", "可用磁盘低于 5GB（" + os.str() + "GB）", "检查 artifacts 与备份占用");
+    }
+  } catch (...) {
+  }
+
+  // 2 数据库可写
+  if (!ahdb::alive()) {
+    push("db_down", "critical", "数据库不可用", "查看服务端日志与文件权限");
+  } else {
+    try {
+      exec_or_throw("BEGIN IMMEDIATE");
+      exec_or_throw("ROLLBACK");
+    } catch (...) {
+      push("db_readonly", "critical", "数据库不可写（只读或被锁）", "检查文件权限、磁盘与长事务");
+    }
+  }
+
+  // 3 备份新鲜度
+  sqlite3* db = db_handle();
+  if (db) {
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT MAX(created_at), COUNT(*) FROM backup_record", -1, &st,
+                           nullptr) == SQLITE_OK) {
+      if (sqlite3_step(st) == SQLITE_ROW) {
+        const unsigned char* p0 = sqlite3_column_text(st, 0);
+        const std::string last = p0 ? reinterpret_cast<const char*>(p0) : "";
+        const long long cnt = sqlite3_column_int64(st, 1);
+        if (cnt == 0) {
+          push("backup_never", "warning", "还没有任何备份记录", "运行 scripts/ops-backup.ps1");
+        } else if (last.size() >= 10) {
+          const std::string today = ah::now_iso8601().substr(0, 10);
+          std::tm ta{}, tb{};
+          std::istringstream sa(last.substr(0, 10)), sb(today);
+          sa >> std::get_time(&ta, "%Y-%m-%d");
+          sb >> std::get_time(&tb, "%Y-%m-%d");
+          const int days = static_cast<int>(std::difftime(std::mktime(&tb), std::mktime(&ta)) / 86400.0);
+          if (days >= 7) push("backup_stale", "warning",
+                              "最近一次备份在 " + std::to_string(days) + " 天前",
+                              "尽快备份并检查备份计划");
+        }
+      }
+      sqlite3_finalize(st);
+    }
+  }
+
+  std::ostringstream body;
+  body << "{\"ok\":true,\"data\":{\"checked_at\":\"" << ah::now_iso8601() << "\""
+       << ",\"critical\":" << critical << ",\"warning\":" << warning
+       << ",\"ok\":" << ((critical == 0 && warning == 0) ? "true" : "false")
+       << ",\"items\":[" << items << "]}}";
+  res.status = 200;
+  res.set_content(body.str(), "application/json; charset=utf-8");
+}
+
 void mount_ops(httplib::Server& svr) {
   g_mounted_ms = ah::mono_ms();
   // 旧库（001 骨架表）在这里做一次幂等对齐；失败只告警，不拦启动。
@@ -1022,4 +1114,5 @@ void mount_ops(httplib::Server& svr) {
   svr.Get("/api/v1/ops/backups", handle_backup_list);
   svr.Post("/api/v1/ops/backups", handle_backup_create);
   svr.Get("/api/v1/ops/metrics", handle_metrics);
+  svr.Get("/api/v1/ops/alerts", handle_alerts);
 }
