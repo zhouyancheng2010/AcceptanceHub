@@ -1,0 +1,68 @@
+# AcceptanceHub 便携版 nginx 配置模板
+# 启动.ps1 会把 __ROOT__ / __WEB_PORT__ / __API_PORT__ 替换成实际值，
+# 生成 data\nginx.conf 后用 -p nginx -c data\nginx.conf 启动。
+
+worker_processes 1;
+# 单进程模式：官方 nginx for Windows 在部分机器/会话里拉不起 worker
+# （日志 "the event ngx_master_<pid> was not signaled for 5s"）。
+# 便携版本机单用户场景用 single-process 更稳，停止时按 pid 结束进程。
+master_process off;
+pid "__ROOT__/data/run/nginx.pid";
+error_log "__ROOT__/data/logs/nginx-error.log" warn;
+
+events {
+    worker_connections 512;
+}
+
+http {
+    include "__ROOT__/nginx/conf/mime.types";
+    default_type application/octet-stream;
+
+    access_log "__ROOT__/data/logs/nginx-access.log";
+
+    sendfile on;
+    keepalive_timeout 65;
+    server_tokens off;
+    client_max_body_size 64m;
+
+    # 临时目录也放在 data\ 下，避免解压目录只读时 nginx 起不来
+    client_body_temp_path "__ROOT__/data/temp/client_body";
+    proxy_temp_path "__ROOT__/data/temp/proxy";
+    fastcgi_temp_path "__ROOT__/data/temp/fastcgi";
+    uwsgi_temp_path "__ROOT__/data/temp/uwsgi";
+    scgi_temp_path "__ROOT__/data/temp/scgi";
+
+    server {
+        listen 127.0.0.1:__WEB_PORT__;
+        server_name 127.0.0.1 localhost;
+
+        root "__ROOT__/web";
+        index index.html;
+
+        location /api/ {
+            proxy_pass http://127.0.0.1:__API_PORT__;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_connect_timeout 5s;
+            proxy_send_timeout 120s;
+            proxy_read_timeout 120s;
+        }
+
+        location ^~ /assets/ {
+            try_files $uri =404;
+            expires 7d;
+            add_header Cache-Control "public, max-age=604800, immutable";
+        }
+
+        location = /index.html {
+            add_header Cache-Control "no-cache, must-revalidate";
+        }
+
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    }
+}

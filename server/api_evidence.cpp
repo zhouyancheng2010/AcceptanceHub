@@ -6,6 +6,7 @@
 //   * 同候选同 sha 幂等返回已有记录；
 //   * 0 字节拒收，>100MB 拒收（413，分片留 D2）。
 #include "api_evidence.h"
+#include "api_quota.h"
 
 #include <string>
 
@@ -87,6 +88,16 @@ void handle_upload(const httplib::Request& req, httplib::Response& res) {
   if (declared.empty()) declared = part(req, "declared_sha256");
 
   ahbiz::Json data;
+  {
+    std::string quota_err;
+    const long long bytes = static_cast<long long>(file.content.size());
+    const long long mb = (bytes + 1048575) / 1048576;
+    if (!check_quota(actor.tenant_id, "evidence_mb", mb > 0 ? mb : 1, quota_err)) {
+      ahbiz::Error qerr = ahbiz::make_error(429, "ACC-429-001", quota_err, {});
+      ahbiz::respond_error(res, qerr);
+      return;
+    }
+  }
   if (!ahbiz::Store::get().upload_evidence(actor, project, candidate, target,
                                            file.filename, file.content_type,
                                            file.content, declared, data, error)) {
@@ -130,11 +141,12 @@ void handle_content(const httplib::Request& req, httplib::Response& res) {
     return;
   }
   res.status = 200;
+  // 一律 attachment：inline 会让 HTML/SVG 证据在浏览器里执行（存储型 XSS）
   res.set_header("Content-Disposition",
-                 "inline; filename=\"" + safe_header_filename(filename) + "\"");
+                 "attachment; filename=\"" + safe_header_filename(filename) + "\"");
   res.set_header("X-Evidence-Sha256", sha);
   res.set_header("Cache-Control", "private, max-age=0, must-revalidate");
-  res.set_content(bytes, mime);
+  res.set_content(bytes, "application/octet-stream");
 }
 
 void handle_verify(const httplib::Request& req, httplib::Response& res) {

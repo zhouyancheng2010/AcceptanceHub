@@ -1,0 +1,54 @@
+# =============================================================================
+# AcceptanceHub NAS 部署（Synology DS923+ / 群晖 DSM 7.x，Docker）
+#
+# 用法（在 NAS 的 docker 目录里）：
+#   1) 导入镜像：  sudo docker load -i AcceptanceHub-1.0.0-<build_id>-docker-image.tar.gz
+#   2) 看镜像名：  sudo docker images | grep accepthub
+#   3) 起容器：    AH_IMAGE=accepthub:1.0.0-<build_id> AH_INVITE=你的邀请码 \
+#                  sudo -E docker compose -f docker-compose.yml up -d
+#   4) 自检：      curl -s http://127.0.0.1:8080/api/v1/health
+#
+# 说明：
+#   - 本文件只起「一个容器」：容器内 nginx:8080 + 后端 127.0.0.1:18124；
+#   - 对外 5443/TLS 由群晖「控制面板 → 登录门户 → 高级 → 反向代理」或
+#     packaging/nginx-nas.conf 承担，容器自己不碰证书；
+#   - 数据在命名卷 accepthub_data（=容器内 /data），升级只换镜像、不动卷。
+# =============================================================================
+
+name: accepthub
+
+services:
+  accepthub:
+    image: ${AH_IMAGE:-accepthub:1.0.0}
+    container_name: accepthub
+    restart: unless-stopped
+    ports:
+      # 只暴露给宿主回环，外部统一走 5443 反向代理（需要局域网直连可改成 "8080:8080"）
+      - "127.0.0.1:${AH_PORT:-8080}:8080"
+    environment:
+      # 注册邀请码：首次部署必须设置；不设置且库里没有 invite_code 时注册会被拒绝
+      AH_INVITE: "${AH_INVITE:-}"
+      # 令牌有效期（小时），默认 720 = 30 天
+      AH_TOKEN_TTL_HOURS: "${AH_TOKEN_TTL_HOURS:-720}"
+      # 记录到镜像/环境里的构建号（健康检查里返回的 build_id 来自编译期，二者应一致）
+      AH_BUILD_ID: "${AH_BUILD_ID:-}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      # SQLite 数据（含 -wal/-shm）。想直接看到文件就把下面这行换成绑定挂载：
+      #   - /volume1/docker/accepthub/data:/data
+      - accepthub_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  accepthub_data:
+    name: accepthub_data

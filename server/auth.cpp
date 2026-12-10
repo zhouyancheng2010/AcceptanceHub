@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "db.h"
+#include "tenant.h"
 #include "util.h"
 
 namespace {
@@ -39,16 +40,24 @@ AuthContext authenticate(const httplib::Request& req) {
   sqlite3* db = db_handle();
   if (!db) return fail(500, "数据库未初始化", "ACC-500-001");
 
+  // 009 是 SQL 脚本，无法在纯 SQL 里做条件 DDL；这里幂等补齐 api_token.tenant_id
+  // （PRAGMA table_info 判断，缺列才 ALTER，重复启动安全）。
+  ahtenant::ensure_schema();
+
   try {
     std::lock_guard<std::recursive_mutex> lock(ahdb::mutex());
     ahdb::Stmt stmt(
-        "SELECT t.id, t.user_id, t.role, t.project_ids_json, t.expires_at, u.name, u.status "
+        "SELECT t.id, t.user_id, t.role, t.project_ids_json, t.expires_at, u.name, u.status, "
+        "COALESCE(t.tenant_id, '') "
         "FROM api_token t JOIN app_user u ON u.id = t.user_id "
         "WHERE t.token_hash = ? AND t.revoked_at = '' LIMIT 1");
     stmt.bind(1, token_hash(token));
     if (!stmt.step()) return fail(401, "令牌无效或已撤销", "ACC-401-001");
 
     AuthContext ctx;
+    // 令牌 → 租户：api_token.tenant_id（历史行/空值一律 T-DEFAULT）
+    ctx.tenant_id = stmt.text(7).empty() ? std::string(ahtenant::kDefaultTenantId)
+                                         : stmt.text(7);
     ctx.token_id = stmt.text(0);
     ctx.user_id = stmt.text(1);
     ctx.role = stmt.text(2);
@@ -72,6 +81,27 @@ AuthContext authenticate(const httplib::Request& req) {
         for (const auto& item : parsed.array_value) {
           if (item.is_string()) ctx.projects.push_back(item.string_value);
         }
+      }
+    }
+    // 租户边界（第二层，deny-by-default）：
+    //   项目可见性 = 该项目属于当前租户范围 ∩ 令牌/成员授予的项目。
+    //   ctx.projects 在这里就收敛掉，后续 api_*.cpp 的白名单判断不会再看到别的租户项目。
+    //   空范围 → 空项目列表（不会因为"空"而放行，见 tenant.h::effective_tenant_scope）。
+    const std::vector<std::string> tenant_scope = ahtenant::effective_tenant_scope(
+        ctx.user_id, ctx.tenant_id, ctx.role == "admin");
+    ctx.projects = ahtenant::narrow_projects(ctx.projects, tenant_scope);
+    // 租户成员对本租户内的项目可见（"项目属于我的租户即可见"）；
+    // 无 tenant_member 关系的存量账号保持原有 project_ids/project_member 语义。
+    if (ctx.role != "admin" && !ahtenant::active_tenant_ids(ctx.user_id).empty()) {
+      for (const auto& pid : ahtenant::projects_in_tenants(tenant_scope)) {
+        bool seen = false;
+        for (const auto& p : ctx.projects) {
+          if (p == pid) {
+            seen = true;
+            break;
+          }
+        }
+        if (!seen) ctx.projects.push_back(pid);
       }
     }
     return ctx;

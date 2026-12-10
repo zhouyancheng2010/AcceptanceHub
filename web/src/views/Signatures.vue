@@ -1,15 +1,60 @@
 <template>
   <div>
-    <!-- A. 签字前置校验：5 项硬门槛逐条比对，先告诉人「卡在哪」，再谈按钮 -->
+    <!-- 0. 后端不可用：只读，且明确"不能签字"（绝不本地模拟签字） -->
+    <el-alert
+      v-if="state.offline"
+      class="offline-bar"
+      type="error"
+      :closable="false"
+      show-icon
+      title="后端不可用，不能签字"
+      description="签字与「可放行结论」由服务端计算并落库（db/007_signature.sql + POST /api/v1/signatures）。没有后端时本页只读：既不显示历史签字，也不允许用本地数据模拟一次签字。恢复后端后点「刷新」回到在线模式。"
+    />
+    <el-alert
+      v-else-if="state.demoData"
+      class="offline-bar"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="项目/候选来自离线演示数据：签字会被服务端拒绝"
+      description="候选版本必须真实存在于服务端（candidate.status=frozen）。请在「项目与候选」页连上后端后刷新本页。"
+    />
+
+    <!-- A. 签字前置校验：准入条件与当前值全部由服务端 GET /signatures/precheck 返回 -->
     <div class="card">
       <div class="card-h">
         <b>签字前置校验</b>
-        <span class="sub">5 项硬门槛逐条比对；任一项不通过，签字按钮禁用并在此写明卡点</span>
+        <span class="sub">服务端逐条计算 5 项硬门槛；任一项不通过，签字按钮禁用并在此写明卡点与实际值</span>
         <span class="right">
+          <el-tag size="small" effect="plain" type="info">{{ project || '未选项目' }}</el-tag>
           <el-tag size="small" :type="allPass ? 'success' : 'danger'" effect="plain">
-            {{ allPass ? '前置校验通过' : `不可签字 · ${blockers.length} / ${checks.length} 项未通过` }}
+            {{ statusTag }}
           </el-tag>
         </span>
+      </div>
+
+      <div class="row statusline">
+        <span class="hint">候选版本</span>
+        <el-select
+          v-model="candidateId"
+          size="small"
+          style="width: 300px"
+          placeholder="选择候选版本"
+          @change="reload"
+        >
+          <el-option
+            v-for="c in candidates"
+            :key="c.id"
+            :value="c.id"
+            :label="`${c.id} / ${c.version} · ${c.status}`"
+          />
+        </el-select>
+        <el-tag v-if="candidate" size="small" effect="plain" :type="candidate.status === '冻结' ? 'success' : 'info'">
+          {{ candidate.status }}
+        </el-tag>
+        <span class="hint">数据源：{{ state.sourceLabel }}</span>
+        <span class="spacer"></span>
+        <el-button size="small" :loading="state.loading" @click="reload">刷新</el-button>
       </div>
 
       <div class="gate-summary" :class="allPass ? 'ok' : 'bad'" role="status">
@@ -29,7 +74,7 @@
             <div class="cell-sub">{{ row.desc }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="当前值" min-width="280">
+        <el-table-column label="当前值（服务端）" min-width="300">
           <template #default="{ row }">
             <div class="val-strong" :class="{ 'val-bad': !row.ok }">{{ row.value }}</div>
             <div v-if="row.sub" class="cell-sub">{{ row.sub }}</div>
@@ -38,7 +83,6 @@
         <el-table-column label="门槛" width="190">
           <template #default="{ row }">
             <div class="mono">{{ row.threshold }}</div>
-            <div v-if="row.gate" class="cell-sub">{{ row.gate }}</div>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="88" align="center">
@@ -53,10 +97,29 @@
         </el-table-column>
       </el-table>
 
+      <!-- 提交失败：error + fixes 逐条（服务端 422 ACC-422-009 会带上每一项实际值） -->
+      <el-alert
+        v-if="lastError"
+        class="err-bar"
+        type="error"
+        :closable="true"
+        show-icon
+        @close="lastError = null"
+      >
+        <template #title>
+          <b>{{ lastError.error }}</b>
+          <span v-if="lastError.code" class="mono">（{{ lastError.code }}）</span>
+        </template>
+        <div v-for="(f, i) in lastError.fixes" :key="i" class="err-fix">{{ i + 1 }}. {{ f }}</div>
+        <div v-if="!lastError.fixes.length" class="err-fix">服务端未返回修正建议，请查看服务端日志。</div>
+      </el-alert>
+
       <div class="sign-bar">
         <el-tooltip :disabled="signable" :content="signTip" placement="top">
           <span class="sign-btn-wrap">
-            <el-button type="primary" :disabled="!signable" @click="doSign">签字确认</el-button>
+            <el-button type="primary" :disabled="!signable" :loading="state.signing" @click="doSign">
+              签字确认
+            </el-button>
           </span>
         </el-tooltip>
         <span class="sign-why" :class="{ bad: !signable }">{{ signReason }}</span>
@@ -65,41 +128,46 @@
       </div>
     </div>
 
-    <!-- C1. 原有：签字与快照 -->
+    <!-- C1. 历史签字：来自 GET /api/v1/signatures（服务端唯一真源） -->
     <div class="card">
       <div class="card-h">
         <b>签字与快照</b>
-        <span class="sub">签的是「证据包哈希 + 候选版本 + 标准绑定」，不是「整个项目」</span>
+        <span class="sub">签的是「候选版本 + 服务端准入依据快照」，不是「整个项目」；记录不可覆盖</span>
         <span class="right">
-          <el-tag size="small" :type="allPass ? 'success' : 'info'" effect="plain">{{ allPass ? '可签字' : '当前不可签字' }}</el-tag>
+          <el-tag size="small" effect="plain" :type="rows.length ? 'success' : 'info'">
+            {{ rows.length }} 条服务端签字
+          </el-tag>
         </span>
       </div>
 
-      <el-table :data="rows" size="small">
-        <el-table-column prop="id" label="签字ID" width="90" />
-        <el-table-column prop="role" label="角色" width="90" />
-        <el-table-column prop="version" label="候选版本" width="100" />
-        <el-table-column label="证据包哈希" min-width="140">
-          <template #default="{ row }"><span class="mono">{{ row.evidenceHash }}</span></template>
-        </el-table-column>
-        <el-table-column label="标准绑定" width="130">
-          <template #default="{ row }"><span class="mono">{{ row.standardBinding }}</span></template>
-        </el-table-column>
-        <el-table-column label="模式" width="100">
+      <el-table :data="rows" size="small" empty-text="服务端还没有这个项目的签字记录">
+        <el-table-column prop="id" label="签字ID" width="140" />
+        <el-table-column label="项目 / 候选" min-width="180">
           <template #default="{ row }">
-            <el-tag size="small" type="warning" effect="plain">{{ row.mode }}</el-tag>
+            <div class="mono">{{ row.project }} · {{ row.candidate }}</div>
+            <div class="cell-sub">版本 {{ row.version }} · SHA {{ row.sha }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="at" label="时间" width="140" />
-        <el-table-column label="状态" width="150">
+        <el-table-column label="结论" width="130">
           <template #default="{ row }">
-            <el-tag size="small" type="info" effect="plain">{{ row.status }}</el-tag>
+            <el-tag size="small" :type="row.verdictType" effect="plain">{{ row.kindLabel }} / {{ row.verdictLabel }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column prop="signerRole" label="签字人角色" width="110" />
+        <el-table-column label="依据快照（服务端）" min-width="300">
+          <template #default="{ row }">
+            <span class="mono">{{ row.basisText }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="签字声明" min-width="200">
+          <template #default="{ row }">{{ row.note || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="signedAt" label="时间（服务端）" width="150" />
       </el-table>
 
-      <div v-if="localAdded" class="hint" style="margin-top: 8px">
-        本次新增记录只存在当前页面（刷新即失，未落盘）；「证据包哈希」暂以候选版本 SHA 前缀占位，真实 manifest.sha256 由导出证据包时生成。
+      <div class="hint" style="margin-top: 8px">
+        每条签字的 basis_json 是**计算当时的快照**（P0 计数、待复核数、证据数、候选 SHA、时间）；
+        事后回查「当时为什么放行」只看这份快照，不再重算。
       </div>
 
       <el-alert
@@ -108,7 +176,7 @@
       />
     </div>
 
-    <!-- C2/C3. 原有：签字声明（固定措辞）+ 快照包含什么 -->
+    <!-- C2/C3. 签字声明（固定措辞）+ 快照包含什么 -->
     <div class="grid g2" style="margin-top: 6px">
       <div class="card">
         <div class="card-h"><b>签字声明（固定措辞）</b></div>
@@ -117,291 +185,295 @@
         </div>
         <div class="hint" style="margin-top: 8px">
           措辞刻意避免「本人保证产品无缺陷」：结论有合同效力，必须把责任边界写清，否则没人敢签。
+          签字记录与声明由服务端写入 signature 表并追写审计链（action=signature.created）。
         </div>
       </div>
 
       <div class="card">
         <div class="card-h"><b>快照包含什么（可重放）</b></div>
         <el-descriptions :column="1" border size="small">
-          <el-descriptions-item label="候选版本">C-ENG-100 / 1.0.0 / a91f4c2e…7b9d</el-descriptions-item>
-          <el-descriptions-item label="标准绑定哈希">bf31…9a2c（PACK-CORP-1.0.0 + 2 个）</el-descriptions-item>
-          <el-descriptions-item label="证据包哈希">4e81…c03d（manifest.sha256）</el-descriptions-item>
-          <el-descriptions-item label="采样">P0 100% / P1 30% / P2 10%，种子 20261207</el-descriptions-item>
-          <el-descriptions-item label="门禁结论">G1 达标 · G3 未达标（2 项）</el-descriptions-item>
+          <el-descriptions-item label="候选版本">{{ candidate ? `${candidate.id} / ${candidate.version}` : '—' }}</el-descriptions-item>
+          <el-descriptions-item label="候选 SHA256">{{ candidate?.sha ? short(candidate.sha, 6) : '—' }}</el-descriptions-item>
+          <el-descriptions-item label="未闭环 P0">{{ basisText('open_p0') }}</el-descriptions-item>
+          <el-descriptions-item label="已 submit 未 verified">{{ basisText('submitted_unverified') }}</el-descriptions-item>
+          <el-descriptions-item label="候选证据数">{{ basisText('evidence_total_candidate') }}</el-descriptions-item>
+          <el-descriptions-item label="submit 引用缺失">{{ basisText('submit_evidence_missing') }}</el-descriptions-item>
+          <el-descriptions-item label="计算时间">{{ state.checkedAt || '—' }}</el-descriptions-item>
         </el-descriptions>
         <div class="hint" style="margin-top: 8px">
-          半年后有人问「当时为什么放行」→ 用快照重建当时的只读视图，<b>不复制大文件，只存 manifest + 引用</b>。
+          半年后有人问「当时为什么放行」→ 用 basis_json 重建当时的只读视图，<b>不复制大文件，只存 manifest + 引用</b>。
         </div>
       </div>
     </div>
 
-    <!-- C4. 原有：事后可验 -->
+    <!-- C4. 事后可验 -->
     <div class="card">
-      <div class="card-h"><b>事后可验</b><span class="sub">任何人可用签字记录里的哈希重算当前证据包</span></div>
-      <pre class="mono" style="background: #f8fafc; border: 1px solid var(--ah-border); border-radius: 8px; padding: 10px; margin: 0">accepthub verify S-0001
-→ 证据包哈希  一致 ✓
-→ 标准绑定    一致 ✓
-→ 候选版本    已被 1.0.1 取代（S-0001 保留，标记 superseded）</pre>
+      <div class="card-h"><b>事后可验</b><span class="sub">任何人可用签字记录里的快照与哈希重算当前证据</span></div>
+      <pre class="mono" style="background: #f8fafc; border: 1px solid var(--ah-border); border-radius: 8px; padding: 10px; margin: 0">accepthub verify {{ rows[0]?.id || 'SIG-xxxxxxxx' }}
+→ 依据快照    signature.basis_json（服务端写死，不可改）
+→ 候选版本    {{ candidate?.id || '—' }}（{{ candidate?.status || '未选' }}）
+→ 审计链      python scripts/verify-audit.py --db data/accepthub.db → AUDIT CHAIN OK</pre>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+// 白盒 WB-05：签字与「可放行结论」必须服务端化。
+// 本页不再读 prefs.evidenceRate / mock kpi / mock.signatures，也不再本地 logAudit 造签字：
+//   * 可放行 = GET /api/v1/signatures/precheck 的 signable（服务端逐条算）
+//   * 历史签字 = GET /api/v1/signatures（服务端 signature 表）
+//   * 点击签字 = POST /api/v1/signatures（服务端重算，422 时 fixes 逐条展示）
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { canWrite, isClient, logAudit, notify } from '@/stores/app'
-import { validReviews } from '@/stores/intake'
+import { app, canWrite, isClient, notify } from '@/stores/app'
 import { session } from '@/auth/session'
-import { deliverables, findings, gates, kpi, signatures, waivers } from '@/data/mock'
-import { workspace } from '@/stores/workspace'
-import { prefs } from '@/stores/prefs'
+import * as signatureApi from '@/api/signature'
+import { loadWorkspace, workspace } from '@/stores/workspace'
 
 const router = useRouter()
-const go = (to) => router.push(to)
+const go = (to) => {
+  if (to) router.push(to)
+}
 
 // ---------------- 工具 ----------------
-const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
-const fmtPct = (v) => `${(num(v) * 100).toFixed(1).replace(/\.0$/, '')}%`
-const short = (s) => {
+const short = (s, n = 4) => {
   const t = String(s || '')
-  return t.length > 12 ? `${t.slice(0, 4)}…${t.slice(-4)}` : t
-}
-const nowText = () => {
-  const d = new Date()
-  const p = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  return t.length > 12 ? `${t.slice(0, n)}…${t.slice(-n)}` : t
 }
 
-// ---------------- 门槛：从「设置 → 门槛与阈值」读取，不再写死 ----------------
-// prefs 由设置页维护（默认值见 stores/prefs.js）；保存后本页校验立即重算。
-const EVIDENCE_GATE = computed(() => num(prefs.evidenceRate) / 100) // 证据完整率门槛，默认 95%
-const WAIVER_DAYS = computed(() => num(prefs.waiverWarnDays)) // 豁免剩余天数门槛，默认 30 天
-const WAIVER_SOON_DAYS = computed(() => WAIVER_DAYS.value + 15) // 仅用于「提示」态的提前量
+/** 固定措辞：原来的签名声明原文（只用于展示，不参与判定） */
+const fixedWording =
+  '本人已审阅该证据包，就其中列明事项作出结论。系统提供证据与缺口清单，不替代专业判断。'
 
-// ---------------- 取数：全部从既有数据推导 ----------------
-const frozenCandidates = computed(() => workspace.candidates.filter((c) => c.status === '冻结'))
-const currentFrozen = computed(() => frozenCandidates.value[0] || null)
+// ---------------- 项目 / 候选 ----------------
+const project = computed(() => String(app.project || ''))
+const candidates = computed(() => workspace.candidates.filter((c) => c.project === project.value))
+const candidateId = ref('')
+const candidate = computed(() => candidates.value.find((c) => c.id === candidateId.value) || null)
 
-const p0Open = computed(
-  () => findings.filter((f) => f.sev === 'P0' && f.status !== '已关闭' && f.status !== '已豁免'),
-)
-
-const evidenceRate = computed(() => num(kpi.evidenceRate))
-
-const deliverTotal = computed(() => deliverables.length)
-const deliverDone = computed(() => deliverables.filter((d) => d.status === '已接收').length)
-const deliverRate = computed(() => (deliverTotal.value ? deliverDone.value / deliverTotal.value : 0))
-
-const waiversDue = computed(() => waivers.filter((w) => num(w.daysLeft) <= WAIVER_DAYS.value))
-const waiversSoon = computed(
-  () => waivers.filter((w) => num(w.daysLeft) > WAIVER_DAYS.value && num(w.daysLeft) <= WAIVER_SOON_DAYS.value),
-)
-const nearestDueDays = computed(() =>
-  waiversDue.value.reduce((m, w) => Math.min(m, num(w.daysLeft)), Infinity),
-)
-
-/** 门禁表里的同项结论（有则附在门槛下方，便于对账） */
-const gateRef = (keyword) => {
-  const g = gates.find((x) => String(x.item).includes(keyword))
-  return g ? `${g.id} · ${g.result}` : ''
-}
-
-// ---------------- A. 5 项校验 ----------------
-const checks = computed(() => {
-  const list = []
-
-  // 1 候选版本已冻结
-  const frozenLabel = frozenCandidates.value.map((c) => `${c.id} / ${c.version}`).join('、')
-  list.push({
-    no: 1,
-    key: 'freeze',
-    title: '候选版本已冻结',
-    desc: '冻结后才允许取证与签字；冻结后任何改动都必须换新版本号',
-    value: frozenCandidates.value.length
-      ? `${frozenCandidates.value.length} 个已冻结：${frozenLabel}`
-      : `0 个已冻结（共 ${workspace.candidates.length} 个候选，状态均非「冻结」）`,
-    sub: currentFrozen.value ? `SHA ${short(currentFrozen.value.sha)}` : '没有可锚定的证据版本',
-    threshold: '≥ 1 个 status=冻结',
-    gate: '',
-    ok: frozenCandidates.value.length > 0,
-    short: `候选版本未冻结（${frozenCandidates.value.length} 个已冻结）`,
-    to: '/projects',
-    action: '去冻结',
-  })
-
-  // 2 P0 缺口清零
-  const p0Ids = p0Open.value.map((f) => f.id).join('、')
-  list.push({
-    no: 2,
-    key: 'p0',
-    title: 'P0 缺口清零',
-    desc: 'sev=P0 且状态不是「已关闭 / 已豁免」的缺口数必须为 0',
-    value: `${p0Open.value.length} 条未清零`,
-    sub: p0Ids ? `涉及 ${p0Ids}` : '无未关闭的 P0',
-    threshold: '= 0 条',
-    gate: gateRef('P0 缺口清零'),
-    ok: p0Open.value.length === 0,
-    short: `P0 未清零（${p0Open.value.length} 条）`,
-    to: '/findings',
-    action: '去处理',
-  })
-
-  // 3 证据完整率
-  const evidenceGap = Math.max(0, EVIDENCE_GATE.value - evidenceRate.value)
-  list.push({
-    no: 3,
-    key: 'evidence',
-    title: `证据完整率 ≥ ${fmtPct(EVIDENCE_GATE.value)}`,
-    desc: '每条结论都要有证据 + 哈希；当前值取 kpi.evidenceRate',
-    value: `证据完整率 ${fmtPct(evidenceRate.value)}`,
-    sub:
-      evidenceRate.value >= EVIDENCE_GATE.value
-        ? `已过门槛，仍有 ${fmtPct(1 - evidenceRate.value)} 的结论缺证据`
-        : `距门槛还差 ${fmtPct(evidenceGap)}`,
-    threshold: `≥ ${fmtPct(EVIDENCE_GATE.value)}`,
-    gate: gateRef('证据完整率'),
-    ok: evidenceRate.value >= EVIDENCE_GATE.value,
-    // 已达门槛但未满 100%：给「提示」，不阻断签字
-    warn: evidenceRate.value >= EVIDENCE_GATE.value && evidenceRate.value < 1,
-    short: `证据完整率 ${fmtPct(evidenceRate.value)} < ${fmtPct(EVIDENCE_GATE.value)}`,
-    to: '/findings',
-    action: '去补证据',
-  })
-
-  // 4 交付物齐套
-  const deliverMissing = deliverTotal.value - deliverDone.value
-  list.push({
-    no: 4,
-    key: 'deliver',
-    title: '交付物齐套',
-    desc: 'deliverables 中「已接收」的数量 / 总数必须达到 100%',
-    value: `${deliverDone.value} / ${deliverTotal.value} 已接收（${fmtPct(deliverRate.value)}）`,
-    sub: deliverMissing ? `未接收 ${deliverMissing} 项` : '全部已接收',
-    threshold: '= 100%（全部已接收）',
-    gate: gateRef('交付物'),
-    ok: deliverRate.value >= 1,
-    short: `交付物未齐套（${deliverDone.value}/${deliverTotal.value} 已接收）`,
-    to: '/deliverables',
-    action: '去提交',
-  })
-
-  // 5 无到期豁免
-  const dueLabel = waiversDue.value.map((w) => `${w.id} 剩 ${num(w.daysLeft)} 天`).join('、')
-  list.push({
-    no: 5,
-    key: 'waiver',
-    title: '无到期豁免',
-    desc: `daysLeft ≤ ${WAIVER_DAYS.value} 的豁免必须先复审；到期未复审将自动回到阻断项`,
-    value: waiversDue.value.length
-      ? `${waiversDue.value.length} 条 ≤ ${WAIVER_DAYS.value} 天`
-      : `0 条 ≤ ${WAIVER_DAYS.value} 天`,
-    sub: dueLabel || (waiversSoon.value.length
-      ? `另有 ${waiversSoon.value.length} 条将在 ${WAIVER_SOON_DAYS.value} 天内到期（提示）`
-      : '无即将到期豁免'),
-    threshold: `= 0 条（≤ ${WAIVER_DAYS.value} 天）`,
-    gate: '',
-    ok: waiversDue.value.length === 0,
-    warn: waiversDue.value.length === 0 && waiversSoon.value.length > 0,
-    short: `有 ${waiversDue.value.length} 条豁免 ${WAIVER_DAYS.value} 天内到期${waiversDue.value.length ? `（最近 ${num(nearestDueDays.value)} 天）` : ''}`,
-    to: '/waivers',
-    action: '去复审',
-  })
-
-  // 6 独立复核记录（单人+AI 的"独立性"来源：复核者 ≠ 提交者，且带可复算证据）
-  const revs = validReviews()
-  const revOk = revs.length
-  list.push({
-    no: 6,
-    key: 'review',
-    title: '独立复核记录',
-    desc: 'P0 结论必须有复核者 ≠ 提交者、结论为「一致」的记录（脚本/独立AI/外部顾问均可），并附可复算证据',
-    value: revOk ? `${revOk} 条（结论一致）` : '0 条',
-    sub: revOk
-      ? revs.slice(0, 3).map((r) => `${r.id} · ${r.reviewer} · ${r.verdict}`).join('；')
-      : '没有独立复核记录：相当于"自己说自己通过"',
-    threshold: '≥ 1 条',
-    gate: '',
-    ok: revOk > 0,
-    warn: false,
-    short: revOk ? '' : '缺独立复核记录（复核者≠提交者 + 可复算证据）',
-    to: '/intake',
-    action: '去录入复核',
-  })
-
-  return list.map((c) => ({
-    ...c,
-    tone: !c.ok
-      ? { label: '不通过', type: 'danger' }
-      : c.warn
-        ? { label: '提示', type: 'warning' }
-        : { label: '通过', type: 'success' },
-  }))
+const state = reactive({
+  offline: false,
+  demoData: false,
+  loading: false,
+  signing: false,
+  precheck: null,
+  signatures: [],
+  checkedAt: '',
+  sourceLabel: '服务端',
 })
+const lastError = ref(null)
+
+function ensureCandidate() {
+  const list = candidates.value
+  if (list.some((c) => c.id === candidateId.value)) return
+  const pick = list.find((c) => c.status === '冻结') || list[0]
+  candidateId.value = pick ? pick.id : ''
+}
+
+// ---------------- 取数：一切以服务端为准 ----------------
+async function reload() {
+  if (!project.value) {
+    state.error = '没有项目上下文'
+    return
+  }
+  state.loading = true
+  lastError.value = null
+  const listRes = await signatureApi.listSignatures({ project: project.value })
+  state.demoData = workspace.source !== 'api'
+  if (listRes.ok) {
+    const { items } = signatureApi.listItems(listRes.data)
+    state.signatures = items
+  } else if (listRes.kind === 'network' || listRes.kind === 'timeout') {
+    state.offline = true
+    state.sourceLabel = '后端不可用（只读）'
+    state.signatures = []
+  }
+
+  if (!candidateId.value) {
+    state.precheck = null
+    state.loading = false
+    return
+  }
+  const pre = await signatureApi.precheck(project.value, candidateId.value)
+  state.loading = false
+  if (!pre.ok) {
+    if (pre.kind === 'network' || pre.kind === 'timeout') {
+      state.offline = true
+      state.sourceLabel = '后端不可用（只读）'
+      state.precheck = null
+      return
+    }
+    state.offline = false
+    state.precheck = null
+    lastError.value = { error: pre.error, code: pre.code, fixes: pre.fixes }
+    return
+  }
+  state.offline = false
+  state.precheck = pre.data
+  state.checkedAt = pre.data?.checked_at || ''
+  state.sourceLabel = 'GET /api/v1/signatures/precheck'
+  if (pre.data?.read_only) {
+    // 甲方只读：能看条件，不能签字
+  }
+}
+
+onMounted(async () => {
+  if (workspace.source !== 'api') {
+    try {
+      await loadWorkspace()
+    } catch {
+      /* 失败时 workspace.source 仍是 local，页面会显示离线数据提示 */
+    }
+  }
+  state.demoData = workspace.source !== 'api'
+  ensureCandidate()
+  await reload()
+})
+
+// 工作区（项目/候选）来自服务端时是异步替换的：候选列表一变，就重新挑一次候选并重算，
+// 否则会拿着离线 seed 的候选 ID 去问服务端（页面会显示"候选不存在"）。
+watch(
+  () => candidates.value.map((c) => c.id).join(','),
+  () => {
+    state.demoData = workspace.source !== 'api'
+    const list = candidates.value
+    if (list.some((c) => c.id === candidateId.value)) return
+    const pick = list.find((c) => c.status === '冻结') || list[0]
+    candidateId.value = pick ? pick.id : ''
+    reload()
+  },
+)
+
+watch(project, () => {
+  state.demoData = workspace.source !== 'api'
+  ensureCandidate()
+  reload()
+})
+
+// ---------------- 服务端条件 → 表格行 ----------------
+const NAV = {
+  candidate_frozen: { to: '/projects', action: '去冻结' },
+  open_p0: { to: '/orders', action: '去处理' },
+  submitted_unverified: { to: '/orders', action: '去复核' },
+  evidence: { to: '/findings', action: '去补证据' },
+  signer_not_reviewer: { to: '/intake', action: '去核对复核' },
+}
+
+const checks = computed(() =>
+  (state.precheck?.items || []).map((it) => ({
+    no: Number(it.no) || 0,
+    key: it.key,
+    title: it.title,
+    desc: it.desc,
+    value: it.value,
+    threshold: it.threshold,
+    ok: !!it.ok,
+    sub: !it.ok && it.fix ? `修正：${it.fix}` : '',
+    tone: it.ok ? { label: '通过', type: 'success' } : { label: '不通过', type: 'danger' },
+    to: NAV[it.key]?.to || '',
+    action: NAV[it.key]?.action || '查看',
+  })),
+)
 
 const blockers = computed(() => checks.value.filter((c) => !c.ok))
-const warnings = computed(() => checks.value.filter((c) => c.ok && c.warn))
-const allPass = computed(() => blockers.value.length === 0)
-
-// ---------------- 总结句：一句话说清卡在哪 ----------------
-const summaryText = computed(() => {
-  const cand = currentFrozen.value
-    ? `（候选 ${currentFrozen.value.id} / ${currentFrozen.value.version}）`
-    : ''
-  if (allPass.value) {
-    const extra = warnings.value.length ? `，其中 ${warnings.value.length} 项提示不阻断签字` : ''
-    return `可以签字：${checks.value.length} 项前置校验全部通过${extra}${cand}`
-  }
-  return `不可签字：${blockers.value.map((c) => c.short).join('、')}`
+const allPass = computed(() => !!state.precheck && state.precheck.signable === true)
+const statusTag = computed(() => {
+  if (state.offline) return '后端不可用'
+  if (state.loading) return '校验中…'
+  if (!state.precheck) return '等待服务端校验'
+  if (allPass.value) return '前置校验通过'
+  return `不可签字 · ${blockers.value.length} / ${checks.value.length} 项未通过`
 })
 
-// ---------------- B/D. 按钮状态机 ----------------
-const signable = computed(() => allPass.value && canWrite.value && !isClient.value)
+const summaryText = computed(() => {
+  if (state.offline) return '后端不可用：不能签字（本页只读，不允许本地模拟签字）'
+  if (!candidate.value) return '没有候选版本：签字没有锚点（先在项目页登记并冻结候选）'
+  if (!state.precheck) return '等待服务端准入校验结果…'
+  const cand = `（候选 ${candidate.value.id} / ${candidate.value.version}）`
+  if (allPass.value) {
+    return `可以签字：服务端 ${checks.value.length} 项准入条件全部通过${cand}，检查时间 ${state.checkedAt || '—'}`
+  }
+  return `不可签字：服务端 ${blockers.value.length} / ${checks.value.length} 项未通过 —— ${blockers.value
+    .map((c) => `第 ${c.no} 项「${c.title}」：${c.value}`)
+    .join('；')}`
+})
+
+// ---------------- 按钮状态机 ----------------
+const signable = computed(
+  () =>
+    allPass.value &&
+    !state.offline &&
+    !state.signing &&
+    canWrite.value &&
+    !isClient.value,
+)
 
 const signReason = computed(() => {
-  if (isClient.value) return '甲方只读：不能签字'
+  if (state.offline) return '后端不可用：不能签字（服务端不响应时本页只读）'
+  if (isClient.value) return '甲方只读：可以查看服务端条件，不能签字'
   if (!canWrite.value) return `当前角色（${session.user?.roleName || '未登录'}）只读：不能签字`
+  if (!candidate.value) return '没有候选版本：先在项目页登记并冻结候选'
+  if (!state.precheck) return '等待服务端准入校验结果'
   if (blockers.value.length) {
     const first = blockers.value[0]
     const rest = blockers.value.length > 1 ? `，另有 ${blockers.value.length - 1} 项未通过` : ''
-    return `第一条阻塞：第 ${first.no} 项「${first.title}」— ${first.short}${rest}`
+    return `第一条阻塞：第 ${first.no} 项「${first.title}」— ${first.value}${rest}`
   }
-  return `${checks.value.length} 项前置校验全部通过，可以签字`
+  return `${checks.value.length} 项准入条件全部通过（服务端计算），可以签字`
 })
 
 const signTip = computed(() => {
-  if (isClient.value) return '甲方账号只读：可以查看校验结果，不能签字'
+  if (isClient.value) return '甲方账号只读：可以查看服务端条件，不能签字'
+  if (state.offline) return '后端不可用：不能签字'
   if (!canWrite.value) return '当前角色没有签字权限'
   if (!blockers.value.length) return '点击填写签字声明/意见（必填 ≥ 6 字）'
-  return blockers.value.map((c) => `${c.no}. ${c.title}：${c.short}`).join('；')
+  return blockers.value.map((c) => `${c.no}. ${c.title}：${c.value}`).join('；')
 })
 
 const candidateHint = computed(() =>
-  currentFrozen.value
-    ? `签字对象：${currentFrozen.value.id} / 版本 ${currentFrozen.value.version}`
+  candidate.value
+    ? `签字对象：${candidate.value.id} / 版本 ${candidate.value.version}`
     : '没有冻结候选：签字没有锚点',
 )
 
-// ---------------- B. 本地签字记录 ----------------
-const rows = ref(signatures.map((s) => ({ ...s })))
-const fixedWording = signatures[0]?.declared || ''
-const localAdded = ref(false)
+// ---------------- 历史签字（服务端行） ----------------
+const rows = computed(() =>
+  state.signatures.map((s) => {
+    const b = s.basis || {}
+    return {
+      id: s.id,
+      project: s.project || s.project_id || '',
+      candidate: s.candidate || s.candidate_id || '',
+      version: b.candidate_version || '—',
+      sha: short(b.candidate_sha256 || '', 6) || '—',
+      kindLabel: s.kind === 'reject' ? '拒签' : '接受',
+      verdictLabel: s.verdict === 'fail' ? '不通过' : '通过',
+      verdictType: s.verdict === 'fail' ? 'danger' : 'success',
+      signerRole: s.signer_role || '—',
+      note: s.note || '',
+      signedAt: String(s.signed_at || '').replace('T', ' ').slice(0, 19),
+      basisText: `P0 ${b.open_p0 ?? '—'} · 待复核 ${b.submitted_unverified ?? '—'} · 证据 ${b.evidence_total_candidate ?? '—'} · submit 缺失 ${b.submit_evidence_missing ?? '—'}`,
+    }
+  }),
+)
 
-function nextSignatureId() {
-  const max = rows.value.reduce((m, r) => Math.max(m, Number(String(r.id).replace(/\D/g, '')) || 0), 0)
-  return 'S-' + String(max + 1).padStart(4, '0')
+const basisText = (key) => {
+  const v = state.precheck?.basis?.[key]
+  return v === undefined || v === null || v === '' ? '—' : String(v)
 }
 
+// ---------------- 签字：POST 由服务端重算 ----------------
 async function doSign() {
   if (!signable.value) {
     ElMessage.warning(signReason.value)
     return
   }
-  const cand = currentFrozen.value
+  const cand = candidate.value
   let declaration = ''
   try {
     const { value } = await ElMessageBox.prompt(
-      '签字声明/意见为必填项（至少 6 个字）。提交后写入审计日志，并作为该候选版本的签字记录留存。',
+      '签字声明/意见为必填项（至少 6 个字）。提交后由服务端重新计算准入条件，通过才写入 signature 表并追写审计链。',
       `确认签字：${cand.id} / ${cand.version}`,
       {
         confirmButtonText: '确认签字',
@@ -416,25 +488,29 @@ async function doSign() {
     return // 取消：静默返回
   }
 
-  const target = `${cand.id} / ${cand.version}`
-  logAudit('签字', target, declaration)
-  notify('签字完成', 'success', `${target} · ${declaration}`, '/signatures')
-
-  rows.value.unshift({
-    id: nextSignatureId(),
-    role: session.user?.roleName || '—',
+  state.signing = true
+  lastError.value = null
+  const res = await signatureApi.createSignature({
+    project: project.value,
     candidate: cand.id,
-    version: cand.version,
-    snapshot: short(cand.sha),
-    standardBinding: signatures[0]?.standardBinding || '—',
-    evidenceHash: short(cand.sha),
-    declared: declaration,
-    at: nowText(),
-    mode: '单人模式',
-    status: '有效',
+    kind: 'accept',
+    verdict: 'pass',
+    note: declaration,
   })
-  localAdded.value = true
-  ElMessage.success('签字完成：已写入审计日志与消息中心')
+  state.signing = false
+
+  if (!res.ok) {
+    lastError.value = { error: res.error, code: res.code, fixes: res.fixes }
+    if (res.kind === 'network' || res.kind === 'timeout') state.offline = true
+    ElMessage.error(`${res.error}${res.code ? `（${res.code}）` : ''}`)
+    // 422/409 后重拉服务端条件，保证页面上的"当前值"不是旧值
+    await reload()
+    return
+  }
+
+  ElMessage.success(`签字完成：${res.data?.id || ''}（已写入 signature 表并记入审计链）`)
+  notify('签字完成', 'success', `${cand.id} · ${declaration}`, '/signatures')
+  await reload()
 }
 
 function rowClass({ row }) {
@@ -443,6 +519,17 @@ function rowClass({ row }) {
 </script>
 
 <style scoped>
+.offline-bar {
+  margin-bottom: 10px;
+}
+.row.statusline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
 .gate-summary {
   display: flex;
   align-items: flex-start;
@@ -486,6 +573,14 @@ function rowClass({ row }) {
 }
 .val-bad {
   color: var(--ah-danger);
+}
+
+.err-bar {
+  margin-top: 8px;
+}
+.err-fix {
+  font-size: 12.5px;
+  line-height: 1.7;
 }
 
 .sign-bar {

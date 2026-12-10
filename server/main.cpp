@@ -1,3 +1,6 @@
+#include <mutex>
+#include <unordered_map>
+#include <deque>
 // main.cpp — AcceptanceHub D1 服务骨架
 // 依赖：cpp-httplib（third_party/httplib.h）、SQLite amalgamation、自研 SHA256
 // 范围：health + 鉴权（register/login/me/logout）+ 启动迁移 + 全请求审计
@@ -9,6 +12,12 @@
 #include "api_intake.h"
 #include "api_orders.h"
 #include "api_projects.h"
+#include "api_signature.h"
+#include "api_profile.h"
+#include "api_audit.h"
+#include "api_tenant.h"
+#include "api_quota.h"
+#include "api_ops.h"
 #include "api_review.h"
 
 #include "httplib.h"
@@ -122,6 +131,66 @@ void audit_request(const httplib::Request& req, httplib::Response& res,
   ahdb::append_audit(actor, role, "api.request", req.path, detail.dump(), err);
 }
 
+
+// ------------------------------------------------------------------ 限流（R17-C05）
+// 按 令牌（已登录）或 IP（未登录）做滑动窗口计数；超限 429 + Retry-After。
+// 目的不是精确计费，而是让「刷接口把单机打挂」不成立。
+namespace {
+
+struct RateWindow {
+  std::deque<std::chrono::steady_clock::time_point> hits;
+};
+
+std::mutex& rate_mutex() {
+  static std::mutex m;
+  return m;
+}
+
+std::unordered_map<std::string, RateWindow>& rate_table() {
+  static std::unordered_map<std::string, RateWindow> t;
+  return t;
+}
+
+long long rate_limit_per_min() {
+  static long long v = [] {
+    const char* env = std::getenv("AH_RATE_LIMIT");
+    if (!env || !*env) return 300LL;
+    try {
+      return std::stoll(env);
+    } catch (...) {
+      return 300LL;
+    }
+  }();
+  return v;
+}
+
+// 返回 0 = 放行；>0 = 需要等待的秒数
+int rate_limit_hit(const std::string& key, long long limit) {
+  if (limit <= 0) return 0;
+  using clock = std::chrono::steady_clock;
+  const auto now = clock::now();
+  const auto window = std::chrono::minutes(1);
+  std::lock_guard<std::mutex> lock(rate_mutex());
+  auto& w = rate_table()[key];
+  while (!w.hits.empty() && now - w.hits.front() > window) w.hits.pop_front();
+  if (static_cast<long long>(w.hits.size()) >= limit) {
+    const auto remain = std::chrono::duration_cast<std::chrono::seconds>(
+        window - (now - w.hits.front()));
+    return remain.count() > 0 ? static_cast<int>(remain.count()) : 1;
+  }
+  w.hits.push_back(now);
+  // 简单的表膨胀控制：超过 5000 个 key 清理空窗口
+  if (rate_table().size() > 5000) {
+    for (auto it = rate_table().begin(); it != rate_table().end();) {
+      if (it->second.hits.empty()) it = rate_table().erase(it);
+      else ++it;
+    }
+  }
+  return 0;
+}
+
+}  // namespace
+
 void finish(const httplib::Request& req, httplib::Response& res, const AuthContext* ctx) {
   if (t_audited) return;
   t_audited = true;
@@ -215,7 +284,22 @@ InviteResult check_invite(const std::string& invite) {
   }
 
   const char* env = std::getenv("AH_INVITE");
-  if (env && *env && ah::const_time_eq(code, std::string(env))) {
+  // 环境变量邀请码是永久的、不限次数（红队 A1）：生产环境必须显式开启，
+  // 否则一旦部署时带了 AH_INVITE，任何人都能以任意角色注册。
+  const char* allow_env_invite = std::getenv("AH_ALLOW_ENV_INVITE");
+  const bool env_invite_allowed = (allow_env_invite && std::string(allow_env_invite) == "1");
+  if (env && *env && !env_invite_allowed) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      std::fprintf(stderr,
+                   "[warn] 检测到 AH_INVITE，但未设置 AH_ALLOW_ENV_INVITE=1："
+                   "环境变量邀请码已禁用（它永久有效且不限次数）。\n"
+                   "       生产请使用一次性邀请码（invite_code 表）；仅开发机可设 "
+                   "AH_ALLOW_ENV_INVITE=1。\n");
+    }
+  }
+  if (env && *env && env_invite_allowed && ah::const_time_eq(code, std::string(env))) {
     const char* env_role = std::getenv("AH_INVITE_ROLE");
     std::string role = (env_role && *env_role) ? env_role : "dev";
     result.ok = true;
@@ -1021,7 +1105,7 @@ int main(int argc, char** argv) {
   }
 
   std::vector<std::string> applied;
-  const std::vector<std::string> migrations = {"001_core.sql", "002_auth.sql", "004_workflow.sql", "003_perf_index.sql", "005_projects.sql", "006_guards.sql"};
+  const std::vector<std::string> migrations = {"001_core.sql", "002_auth.sql", "004_workflow.sql", "003_perf_index.sql", "005_projects.sql", "006_guards.sql", "007_signature.sql", "008_profile.sql", "009_tenant.sql", "010_quota.sql", "011_ops.sql"};
   if (!ahdb::migrate(db_dir, migrations, applied, err)) {
     std::fprintf(stderr, "错误：%s\n", err.c_str());
     ahdb::close();
@@ -1088,22 +1172,47 @@ int main(int argc, char** argv) {
   mount_review(svr);
   // D2 项目与授权（项目 / 成员 / 候选版本）
   mount_projects(svr);
+  mount_signature(svr);
+  mount_profile(svr);
+  mount_audit(svr);
+  mount_tenant(svr);
+  mount_quota(svr);
+  mount_ops(svr);
 
   svr.Options(R"(.*)", handle_options);
 
-  svr.set_pre_routing_handler([](const httplib::Request&, httplib::Response&) {
+  svr.set_pre_routing_handler([](const httplib::Request& req, httplib::Response& res) {
     t_audited = false;
+    // 限流：优先按令牌（已登录），否则按 IP；健康检查与指标不参与（探活不能被限死）
+    const long long limit = rate_limit_per_min();
+    if (limit > 0 && req.path != "/api/v1/health" && req.path != "/api/v1/ops/health") {
+      const AuthContext ctx = auth::authenticate(req);
+      const std::string key = ctx.ok ? ("u:" + ctx.user_id) : ("ip:" + req.remote_addr);
+      const int wait = rate_limit_hit(key, limit);
+      if (wait > 0) {
+        res.status = 429;
+        res.set_header("Retry-After", std::to_string(wait));
+        res.set_content(
+            "{\"ok\":false,\"error\":\"请求过于频繁：每分钟上限 " + std::to_string(limit) +
+                " 次，请稍后重试\",\"code\":\"ACC-429-002\","
+                "\"fixes\":[\"降低请求频率\",\"批量操作请合并或分批\","
+                "\"需要更高额度请联系平台管理员调整 AH_RATE_LIMIT\"]}",
+            "application/json; charset=utf-8");
+        return httplib::Server::HandlerResponse::Handled;
+      }
+    }
     return httplib::Server::HandlerResponse::Unhandled;
   });
 
   svr.set_post_routing_handler([](const httplib::Request& req, httplib::Response& res) {
     if (!t_audited) {
-      t_audited = true;
-      audit_request(req, res, nullptr);
+      // 走 finish()：它会兜底解析令牌，避免业务模块的请求被记成 anonymous
+      // （配额/限流依赖审计里的 actor 归因，anonymous 会导致用量系统性偏低）
+      finish(req, res, nullptr);
     }
     res.set_header("Access-Control-Allow-Origin", "*");
     res.set_header("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    res.set_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.set_header("X-Content-Type-Options", "nosniff");
   });
 

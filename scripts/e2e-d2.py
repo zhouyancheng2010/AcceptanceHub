@@ -178,8 +178,17 @@ def main() -> int:
     # 7 移除成员（软删除）后不可见
     st, b = api.delete(f"/api/v1/projects/{pid}/members/{dev_uid}", admin_tok)
     check("移除成员 → 200", st == 200, f"{st} {b.get('error','')}")
+
+    # WB-02：移除成员会撤销该用户全部令牌 → 旧令牌 401 才是正确行为
     st, b = api.get(f"/api/v1/projects/{pid}", dev_tok)
-    check("移除后访问 → 404", st == 404, str(st))
+    check("移除成员后旧令牌失效 → 401", st == 401, str(st))
+
+    # 重新登录拿新令牌，验证"已无项目权限"→ 404（边界正确，不泄露存在性）
+    st, b = api.post("/api/v1/auth/login", {"name": dev_name, "pass": "D2@12345"})
+    dev_tok = (b.get("data") or {}).get("token", "")
+    check("移除后重新登录成功", bool(dev_tok), f"len={len(dev_tok)}")
+    st, b = api.get(f"/api/v1/projects/{pid}", dev_tok)
+    check("新令牌访问原项目 → 404", st == 404, str(st))
 
     # 8 跨项目边界：再造一个项目，dev 不在其中
     pid2 = "D3" + suffix.upper()[:6]

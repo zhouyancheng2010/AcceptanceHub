@@ -13,6 +13,7 @@ struct AuthContext {
   std::string role;                  // admin|qs|dev|wb|bb|client
   std::vector<std::string> projects; // 允许访问的 project id
   std::string token_id;              // api_token.id
+  std::string tenant_id;             // 当前租户（缺省 T-DEFAULT）：最高层边界
   std::string error;                 // 失败原因（中文）
   std::string code;                  // 例如 ACC-401-001
 };

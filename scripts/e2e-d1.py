@@ -179,11 +179,18 @@ def main():
     st, body = req("POST", "/api/v1/auth/login", {"name": user, "pass": "New@123456"})
     check("改密后新密码登录成功", body.get("ok") is True, "")
 
-    # 13 复核 reviewer == author → 422
+    # 13 复核：冒名 → 422（R17/红队：reviewer 必须是当前登录用户）
     st, body = req("POST", "/api/v1/reviews",
                    {"subject": "WO-E2E-001", "author": "AI-1", "reviewer": "AI-1",
                     "method": "脚本", "evidence": "sha=abc12345 行数=10", "verdict": "一致"}, token=tok_qs)
-    check("reviewer==author → 422", st == 422, str(body.get("code")))
+    check("冒名 reviewer → 422", st == 422, str(body.get("code")))
+
+    # 13b 复核：reviewer = 当前用户 且 != author → 200
+    st, body = req("POST", "/api/v1/reviews",
+                   {"subject": "WO-E2E-001", "author": "AI-1", "reviewer": uid,
+                    "method": "复跑命令", "evidence": "curl /api/v1/health 返回 200 行数=1", "verdict": "一致"},
+                   token=tok_qs)
+    check("本人复核 → 200", st == 200, f"{st} {body.get('error','')}")
 
     # 汇总
     bad = [r for r in results if r[0] == FAIL]

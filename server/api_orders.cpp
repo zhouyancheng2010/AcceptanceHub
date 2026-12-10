@@ -4,6 +4,7 @@
 // 工单状态机：open→acked→submitted→verified；submitted→rejected→open。
 // 所有写操作由 store.cpp 在同一事务内落 order_event + audit_event。
 #include "api_orders.h"
+#include "api_quota.h"
 
 #include <string>
 
@@ -72,6 +73,14 @@ void handle_create(const httplib::Request& req, httplib::Response& res) {
     return;
   }
   ahbiz::Json data;
+  {
+    std::string quota_err;
+    if (!check_quota(actor.tenant_id, "order", 1, quota_err)) {
+      ahbiz::Error qerr = ahbiz::make_error(429, "ACC-429-001", quota_err, {});
+      ahbiz::respond_error(res, qerr);
+      return;
+    }
+  }
   if (!ahbiz::Store::get().create_order(actor, body, data, error)) {
     ahbiz::respond_error(res, error);
     return;

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AcceptanceHub MSI（WiX v4/v5 语法，wix build 直接编译）
+
+  由 scripts/pack-msi.ps1 调用：
+    wix build -arch x64 -d Version=1.0.0 -d BuildId=<build_id> \
+      -o <out>.msi packaging\wix\Product.wxs <生成的 Files.wxs>
+
+  设计：
+    - 用户级安装（Scope="perUser" → %LOCALAPPDATA%\AcceptanceHub），不弹 UAC；
+    - 文件清单由 pack-msi.ps1 从 payload 目录生成（Files.wxs），保证与 NSIS/便携版一致；
+    - 开始菜单与桌面快捷方式指向 启动.cmd；
+    - 卸载只删程序文件，data\（数据库）保留。
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="AcceptanceHub"
+      Manufacturer="AcceptanceHub"
+      Version="$(var.Version)"
+      UpgradeCode="3F0C2C7E-9A41-4E0B-9E37-6F5B1C8A2D54"
+      Scope="perUser"
+      Language="2052"
+      InstallerVersion="500"
+      Compressed="yes">
+
+    <SummaryInformation Description="AcceptanceHub 验收与体检控制台（BUILD_ID=$(var.BuildId)）" />
+
+    <MajorUpgrade DowngradeErrorMessage="已安装更高版本的 AcceptanceHub，请先在「应用和功能」中卸载。" />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
+
+    <!-- 用户级目录 -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="AcceptanceHub" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="AcceptanceHub" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Main" Title="AcceptanceHub" Description="AcceptanceHub 程序与前端资源" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+  </Package>
+</Wix>

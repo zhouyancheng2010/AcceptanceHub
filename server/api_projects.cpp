@@ -12,6 +12,8 @@
 //     candidate.created / candidate.frozen。
 //   * 错误体统一 {ok:false,error,code,fixes}，成功体 {ok:true,data}。
 #include "api_projects.h"
+#include "api_quota.h"
+#include "tenant.h"
 
 #include <initializer_list>
 #include <regex>
@@ -99,10 +101,27 @@ bool is_active_member(const std::string& project_id, const std::string& user_id)
 
 // 沿用 auth::in_project 的 D1 语义（admin 全项目、token 内 project_ids 显式授权），
 // 叠加 project_member 判断：空 project_ids 的普通账号不再被放行（D2-02 的缺口）。
+// 项目是否落在本次请求的租户范围内（多租户边界）。
+// 即使存在 project_member 行，跨租户的项目也不得访问（管理端误授权也挡住）。
+bool project_in_tenant_scope(const AuthContext& ctx, const std::string& project_id) {
+  if (ctx.role == "admin") return true;  // 显式平台管理员可跨租户
+  const std::vector<std::string> scope =
+      ahtenant::effective_tenant_scope(ctx.user_id, ctx.tenant_id, ctx.role == "admin");
+  if (scope.empty()) return false;       // 空范围 = 空集，绝不放行
+  const std::vector<std::string> owner = ahtenant::project_scope(project_id);
+  for (const auto& t : owner) {
+    for (const auto& s : scope) {
+      if (t == s) return true;
+    }
+  }
+  return false;
+}
+
 bool can_access_project(const AuthContext& ctx, const std::string& project_id) {
   if (project_id.empty()) return false;
   if (!project_exists(project_id)) return false;
   if (ctx.role == "admin") return true;
+  if (!project_in_tenant_scope(ctx, project_id)) return false;
   for (const auto& p : ctx.projects) {
     if (p == "*" || p == project_id) return true;
   }
@@ -390,6 +409,14 @@ void handle_projects_create(const httplib::Request& req, httplib::Response& res)
     bool committed = false;
     try {
       {
+  {
+    std::string quota_err;
+    if (!check_quota(ctx.tenant_id, "project", 1, quota_err)) {
+      ahbiz::Error qerr = ahbiz::make_error(429, "ACC-429-001", quota_err, {});
+      ahbiz::respond_error(res, qerr);
+      return;
+    }
+  }
         ahdb::Stmt ins("INSERT INTO project(id, name, kind, form, created_at) VALUES(?,?,?,?,?)");
         ins.bind(1, id).bind(2, name).bind(3, kind).bind(4, form).bind(5, now);
         while (ins.step()) {

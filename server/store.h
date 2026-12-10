@@ -180,6 +180,7 @@ struct Actor {
   std::string user_id;
   std::string role;
   std::string token_id;
+  std::string tenant_id;              // 当前租户（缺省 T-DEFAULT）
   std::vector<std::string> projects;
 };
 

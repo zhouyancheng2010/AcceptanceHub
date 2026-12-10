@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "db.h"
+#include "tenant.h"
 #include "third_party/sha256.h"
 
 namespace fs = std::filesystem;
@@ -1646,6 +1647,17 @@ bool Store::order_action(const Actor& actor, const std::string& id,
                            {"改用同项目证据；跨项目证据不能作为工单凭证"});
         return false;
       }
+      // 证据必须锚定到本工单：否则可以拿 A 工单的证据给 B 工单交差（红队 A5）
+      const std::string ev_target = evidence_target(evidence_id);
+      if (!ev_target.empty() && ev_target != row.id) {
+        error = make_error(
+            422, "ACC-422-003",
+            "该证据锚定的对象不是本工单：" + ev_target + "（本工单 " + row.id + "）",
+            {"重新上传证据，target 填本工单 ID：" + row.id,
+             "跨工单复用证据会破坏追溯链，系统不允许",
+             "如果证据确实同时支撑多个对象，请分别上传（内容相同但 target 不同）"});
+        return false;
+      }
     }
     payload.set("before", Json(body["before"].as_string()));
     payload.set("after", Json(body["after"].as_string()));
@@ -3062,9 +3074,22 @@ bool Store::create_review(const Actor& actor, const Json& body, Json& data,
                        {"verdict 只能是 一致 / 不一致 / 无法判定"});
     return false;
   }
+  // 复核人必须是当前登录用户：客户端传谁不算数（否则可冒用他人名义复核，红队 A6）
+  {
+    const std::string claimed = trim_copy(reviewer);
+    if (!claimed.empty() && claimed != trim_copy(actor.user_id)) {
+      error = make_error(
+          422, "ACC-422-010",
+          "reviewer 必须是当前登录用户（传的是 " + claimed + "，当前是 " + actor.user_id + "）",
+          {"不要手填 reviewer，服务端会写入当前账号",
+           "复核必须由真实的人执行，冒名复核会让独立复核失效"});
+      return false;
+    }
+    reviewer = actor.user_id.empty() ? claimed : actor.user_id;
+  }
   if (trim_copy(author) == trim_copy(reviewer)) {
     error = make_error(422, "ACC-422-001", "reviewer 不能等于 author",
-                       {"复核必须由另一人执行；换一个 reviewer"});
+                       {"复核必须由另一人执行；换一个复核账号"});
     return false;
   }
 
@@ -3150,6 +3175,9 @@ Actor actor_from(const std::string& user_id, const std::string& role,
   a.role = role;
   a.token_id = token_id;
   a.projects = projects;
+  // 令牌 → 租户（缺列/历史行/找不到都回退 T-DEFAULT）
+  a.tenant_id = ahtenant::token_tenant_id(token_id);
+
   // 边界判定只能有一处语义（WB-01）：deny-by-default。
   //   - admin：显式全项目（平台管理员，唯一例外）
   //   - 其它角色：只认 token 里声明的项目 + 当前有效的 project_member，绝不因"空"而放行
@@ -3193,6 +3221,26 @@ Actor actor_from(const std::string& user_id, const std::string& role,
         }
       }
       a.projects.swap(kept);
+    }
+  }
+  // 第三层（多租户）：项目可见性 = 该项目属于当前租户范围。
+  // 这里把 a.projects 收敛为「当前租户下的项目 ∩ 用户可访问」，其它 api_*.cpp 的
+  // 白名单判断因此自动获得租户边界，不需要各自改一遍；越界后续一律走 404。
+  const std::vector<std::string> tenant_scope =
+      ahtenant::effective_tenant_scope(user_id, a.tenant_id, false);
+  a.projects = ahtenant::narrow_projects(a.projects, tenant_scope);
+  // 租户成员对本租户内的项目可见（"项目属于我的租户即可见"，不必逐个项目授权）。
+  // 没有任何 tenant_member 关系的存量账号保持原有 project_member 语义（不展开）。
+  if (!ahtenant::active_tenant_ids(user_id).empty()) {
+    for (const auto& pid : ahtenant::projects_in_tenants(tenant_scope)) {
+      bool seen = false;
+      for (const auto& p : a.projects) {
+        if (p == pid) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) a.projects.push_back(pid);
     }
   }
   return a;

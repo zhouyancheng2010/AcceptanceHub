@@ -44,6 +44,12 @@ add_executable(accepthub-server
   api_evidence.cpp
   api_review.cpp
   api_projects.cpp
+  api_signature.cpp
+  api_profile.cpp
+  api_audit.cpp
+  api_tenant.cpp
+  api_quota.cpp
+  api_ops.cpp
 )
 
 target_include_directories(accepthub-server PRIVATE

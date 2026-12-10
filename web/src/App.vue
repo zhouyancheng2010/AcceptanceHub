@@ -424,6 +424,7 @@ const nav = computed(() => [
       { path: '/standards', label: '标准包与条款', icon: 'Collection' },
       { path: '/role-matrix', label: '角色能力矩阵', icon: 'UserFilled' },
       { path: '/role-tasks', label: '角色任务矩阵', icon: 'List' },
+      { path: '/review-checklist', label: '评审清单', icon: 'List' },
       { path: '/binding', label: '项目绑定与裁剪', icon: 'SetUp' },
     ],
   },

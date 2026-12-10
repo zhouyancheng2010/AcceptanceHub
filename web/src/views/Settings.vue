@@ -116,6 +116,83 @@
       </div>
     </div>
 
+    <div class="card" style="margin-top: 12px">
+      <div class="card-h">
+        <b>配额与用量</b>
+        <span class="sub">服务端实时聚合；防止单个租户跑满整台机器</span>
+        <span class="right">
+          <el-tag size="small" :type="quota.offline ? 'danger' : 'info'" effect="plain">
+            {{ quota.offline ? '离线 · 只读' : (isAdminUser ? '平台管理员 · 可修改' : '只读') }}
+          </el-tag>
+        </span>
+      </div>
+
+      <el-alert
+        v-if="quota.offline"
+        type="warning" :closable="false" show-icon style="margin-bottom: 10px"
+        title="后端不可用：配额只读，不展示伪造数据；恢复后刷新即可。"
+      />
+      <el-alert
+        v-else-if="quota.error"
+        type="error" :closable="false" show-icon style="margin-bottom: 10px"
+        :title="withFix(quota.error, quota.fixes)"
+      />
+
+      <el-skeleton v-if="quota.loading" :rows="4" animated />
+      <template v-else>
+        <div class="quota-rows">
+          <div v-for="m in quota.metrics" :key="m.metric" class="quota-row">
+            <div class="quota-name">
+              <b>{{ m.label }}</b>
+              <span class="mono quota-metric">{{ m.metric }}</span>
+            </div>
+            <el-progress
+              class="quota-bar"
+              :percentage="percentOf(m)"
+              :color="quotaColor(m)"
+              :show-text="false"
+              :stroke-width="10"
+            />
+            <div class="quota-nums mono">
+              {{ fmtNum(m.used) }} / {{ m.unlimited ? '不限' : fmtNum(m.limit) }}
+              <span class="quota-unit">{{ m.unit }}</span>
+              <span v-if="m.exceeded" class="quota-bad">超限</span>
+              <span v-else-if="m.limit >= 0 && percentOf(m) > 90" class="quota-warn">接近上限</span>
+            </div>
+            <div class="quota-edit">
+              <el-input-number
+                v-if="isAdminUser"
+                v-model="quota.edit[m.metric]"
+                :min="-1" :step="1" :disabled="!canEditQuota"
+                size="small" controls-position="right" style="width: 124px"
+              />
+              <span v-else class="hint">{{ m.source === 'default' ? '缺省档' : '本租户' }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="isAdminUser" class="row" style="gap: 10px; margin-top: 10px; align-items: center">
+          <el-button
+            size="small" type="primary" :loading="quota.saving" :disabled="!canEditQuota"
+            @click="saveQuota"
+          >
+            保存配额
+          </el-button>
+          <span class="hint">-1 = 不限；单位见各行。修改会写一条 quota.updated 审计。</span>
+        </div>
+        <el-alert
+          v-if="quota.saveError"
+          type="error" :closable="false" show-icon style="margin-top: 10px"
+          :title="withFix(quota.saveError, quota.saveFixes)"
+        />
+        <div class="hint" style="margin-top: 8px">
+          租户：<span class="mono">{{ quota.tenant || '—' }}</span> ·
+          今天 = UTC 自然日（北京时间 08:00 换日）·
+          <span class="mono">api_calls_day</span> 只统计可归因到租户账号的审计（记成 anonymous 的请求不计入）。
+        </div>
+      </template>
+    </div>
+
     <div class="grid g2" style="margin-top: 12px">
       <div class="card">
         <div class="card-h"><b>环境与容量</b><span class="sub">支持矩阵（K 轴）</span></div>
@@ -275,8 +352,9 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { request } from '@/api/client'
 import { envInfo } from '@/data/mock'
 import { canWrite } from '@/stores/app'
 import { isClient } from '@/stores/app'
@@ -292,6 +370,140 @@ const egress = ref(false)
 const noop = () => {}
 
 const roleName = computed(() => session.user?.roleName || '未登录')
+
+// ------------------------------------------------------------------ 配额与用量
+// 只读仍是“真数据”：离线时不展示任何伪造配额；失败必须显示 error + fixes[0]。
+const METRIC_META = {
+  project: { label: '项目', unit: '个' },
+  order: { label: '工单', unit: '条' },
+  evidence_mb: { label: '证据容量', unit: 'MB' },
+  run: { label: '测试执行', unit: '次' },
+  signature: { label: '签字', unit: '次' },
+  api_calls_day: { label: '每日 API 调用', unit: '次/日' },
+}
+const METRIC_ORDER = ['project', 'order', 'evidence_mb', 'run', 'signature', 'api_calls_day']
+
+const quota = reactive({
+  loading: true,
+  offline: false,
+  error: '',
+  fixes: [],
+  tenant: '',
+  metrics: [],
+  edit: {},
+  saving: false,
+  saveError: '',
+  saveFixes: [],
+})
+
+const isAdminUser = computed(() => session.user?.role === 'admin')
+const canEditQuota = computed(
+  () => isAdminUser.value && !quota.offline && !quota.loading && !quota.saving,
+)
+
+function withFix(error, fixes) {
+  const first = Array.isArray(fixes) && fixes.length ? String(fixes[0]) : ''
+  return first ? `${error}（${first}）` : String(error || '')
+}
+
+function fmtNum(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '0'
+  return n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+}
+
+function percentOf(m) {
+  const limit = Number(m.limit)
+  const used = Number(m.used)
+  if (!Number.isFinite(limit) || limit < 0) return 0
+  if (limit === 0) return used > 0 ? 100 : 0
+  return Math.min(100, Math.round((used / limit) * 1000) / 10)
+}
+
+function quotaColor(m) {
+  if (m.exceeded) return '#F56C6C'
+  if (m.limit < 0) return '#909399'
+  if (percentOf(m) > 90) return '#E6A23C'
+  return '#2563EB'
+}
+
+function normalizeMetric(name, raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const meta = METRIC_META[name] || { label: name, unit: '' }
+  const limit = Number(src.limit)
+  const used = Number(src.used)
+  return {
+    metric: name,
+    label: meta.label,
+    unit: String(src.unit || meta.unit),
+    used: Number.isFinite(used) ? used : 0,
+    limit: Number.isFinite(limit) ? limit : -1,
+    unlimited: src.unlimited === true || !Number.isFinite(limit) || limit < 0,
+    exceeded: src.exceeded === true,
+    source: String(src.source || 'default'),
+  }
+}
+
+async function loadQuota() {
+  quota.loading = true
+  quota.error = ''
+  quota.fixes = []
+  const r = await request('GET', '/quota')
+  quota.loading = false
+  if (!r.ok) {
+    // 网络失败 = 离线；其它失败（401/403/500）保留错误与 fixes[0]
+    quota.offline = r.kind === 'network'
+    quota.error = r.error || '读取配额失败'
+    quota.fixes = Array.isArray(r.fixes) ? r.fixes : []
+    quota.metrics = []
+    quota.edit = {}
+    return
+  }
+  quota.offline = false
+  const d = r.data && typeof r.data === 'object' ? r.data : {}
+  const list = Array.isArray(d.metrics) ? d.metrics : []
+  quota.tenant = String(d.tenant_id || '')
+  quota.metrics = METRIC_ORDER.map((name) => normalizeMetric(name, list.find((m) => m && m.metric === name)))
+  const edit = {}
+  for (const m of quota.metrics) edit[m.metric] = m.limit
+  quota.edit = edit
+}
+
+async function saveQuota() {
+  if (!canEditQuota.value) return
+  quota.saveError = ''
+  quota.saveFixes = []
+  const limits = {}
+  let changed = false
+  for (const m of quota.metrics) {
+    const value = Number(quota.edit[m.metric])
+    if (!Number.isInteger(value) || value < -1) {
+      quota.saveError = `${m.label} 限额必须是 >= -1 的整数（-1 = 不限）`
+      return
+    }
+    if (value !== Number(m.limit)) {
+      limits[m.metric] = value
+      changed = true
+    }
+  }
+  if (!changed) {
+    ElMessage.info('没有改动')
+    return
+  }
+  quota.saving = true
+  const r = await request('PUT', '/quota', { limits })
+  quota.saving = false
+  if (!r.ok) {
+    quota.offline = r.kind === 'network'
+    quota.saveError = r.error || '保存配额失败'
+    quota.saveFixes = Array.isArray(r.fixes) ? r.fixes : []
+    return
+  }
+  ElMessage.success('配额已保存')
+  await loadQuota()
+}
+
+onMounted(loadQuota)
 
 // 门槛默认值：与 stores/prefs.js 的 DEFAULT 一致（该文件不允许改，这里只用于「恢复默认」）
 const THRESHOLD_DEFAULTS = { evidenceRate: 95, p0Cap: 15, waiverWarnDays: 30, idleMinutes: 30 }
@@ -404,5 +616,58 @@ const a11y = [
   flex: 0 0 auto;
   color: var(--ah-text-2);
   font-size: 12px;
+}
+
+/* 配额区块：一行一个 metric；窄屏退化为两行，避免进度条被挤压 */
+.quota-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.quota-row {
+  display: grid;
+  grid-template-columns: 150px 1fr 240px 140px;
+  align-items: center;
+  gap: 12px;
+}
+.quota-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.quota-metric {
+  font-size: 11px;
+  color: var(--ah-text-2);
+}
+.quota-nums {
+  font-size: 12px;
+  color: #1f2937;
+  white-space: nowrap;
+}
+.quota-unit {
+  color: var(--ah-text-2);
+}
+.quota-bad {
+  margin-left: 6px;
+  font-weight: 600;
+  color: #f56c6c;
+}
+.quota-warn {
+  margin-left: 6px;
+  font-weight: 600;
+  color: #e6a23c;
+}
+.quota-edit {
+  text-align: right;
+}
+@media (max-width: 1100px) {
+  .quota-row {
+    grid-template-columns: 120px 1fr;
+  }
+  .quota-nums,
+  .quota-edit {
+    grid-column: 2;
+    text-align: left;
+  }
 }
 </style>

@@ -1,11 +1,17 @@
 // 工作区：项目 / 候选版本的唯一真源是服务端（GET /projects、GET /candidates）。
 // 本地 seed 只在后端不可用时作为「离线演示数据」，source='local' 时写操作在页面禁用。
 // 项目/候选版本不再写 localStorage（旧 key 也不再读取，避免出现第二份真源）。
+//
+// 项目画像（扩展包 / 形态基线 / 能力选择 / 部署登记）同样以服务端为唯一真源：
+//   GET /projects/{id}/profile → 合并进项目对象（服务端优先；无记录时服务端返回默认值）
+//   PUT /projects/{id}/profile ← 保存（见 saveProjectProfile）
+// 这样硬刷新后画像不再回默认值（原缺陷：四项只活在前端内存）。
 import { computed, reactive } from 'vue'
 import { projects as seedProjects, candidates as seedCandidates, findings } from '@/data/mock'
 import { dispatches, tasks } from '@/data/tasks'
 import { CORE_PACK, normalizePacks, recommendPacks } from '@/stores/rolepacks'
 import * as projectsApi from '@/api/projects'
+import * as profileApi from '@/api/profile'
 import { getToken } from '@/api/client'
 
 /** 项目 ID 契约：首字母大写，2–16 位，仅大写字母/数字/_/-（server/api_projects.cpp） */
@@ -82,8 +88,10 @@ function displayTime(v) {
 
 /**
  * 服务端项目行 → 页面项目对象。
- * 契约字段：id/name/kind/form/created_at/my_role；扩展包、基线、能力、部署登记
- * 仍由前端维护（服务端暂无对应字段），刷新时优先继承 prev 里的本地选择。
+ * 契约字段：id/name/kind/form/created_at/my_role。
+ * 画像四项（扩展包/基线/能力/部署）不在项目行里，由 loadWorkspace 单独 GET
+ * /projects/{id}/profile 后合并（见 applyServerProfile）；prev 只是「还没拿到画像时」的
+ * 兜底显示，一旦服务端返回就以服务端为准。
  */
 function normalizeProjectRow(raw, prev) {
   const src = raw && typeof raw === 'object' ? raw : {}
@@ -122,6 +130,26 @@ function normalizeProjectRow(raw, prev) {
     createdAt: String(src.created_at || prev?.createdAt || ''),
   }
   return p
+}
+
+/**
+ * 把服务端画像（GET /projects/{id}/profile 的 data）合并进项目对象。
+ * 服务端优先：无记录时服务端自己返回默认值（packs=["核心"]），所以这里不做「前端猜一份」，
+ * 避免出现两份互相矛盾的默认值。脏类型一律降级，绝不抛错/白屏。
+ */
+function applyServerProfile(project, data) {
+  const src = data && typeof data === 'object' ? data : {}
+  project.packs = normalizePacks(
+    Array.isArray(src.packs) && src.packs.length ? src.packs : [CORE_PACK],
+  )
+  project.baseline = normalizeBaselineIds(src.baseline)
+  project.capabilities = normalizeCapabilities(src.capabilities)
+  project.deploy = normalizeDeploy(src.deploy)
+  // 'server' = 服务端有记录；'default' = 服务端无记录，当前展示的是默认值
+  project.profileSource = src.exists === false ? 'default' : 'server'
+  project.profileUpdatedAt = String(src.updated_at || '')
+  project.profileUpdatedBy = String(src.updated_by || '')
+  return project
 }
 
 /** 服务端候选行 → 页面候选对象（sha256/built_at/project_id → sha/builtAt/project） */
@@ -169,8 +197,10 @@ function applyLocalFallback(message) {
 }
 
 /**
- * 加载工作区：GET /projects + 每个项目的 GET /candidates（并发）。
- * 任一步失败 → source='local' 并填充离线演示数据；成功 → source='api'。
+ * 加载工作区：GET /projects + 每个项目的 GET /candidates 与 GET /profile（并发）。
+ * 项目/候选任一失败 → source='local' 并填充离线演示数据；成功 → source='api'。
+ * 单个项目的画像读取失败不整块降级（画像只影响该项目的四项配置），
+ * 但会把原因写进 workspace.error，页面顶部可见（保存时后端仍会给出 422/403 明细）。
  * 无返回值（页面读 workspace.loading / source / error）。
  */
 let loadToken = 0
@@ -194,8 +224,12 @@ export async function loadWorkspace() {
     const responses = await Promise.all(
       rows.map(async (raw) => {
         const id = String(raw?.id || '').trim()
-        const candidatesRes = await projectsApi.listCandidates(id)
-        return { raw, candidatesRes }
+        // 候选与画像按项目并发拉取：画像无记录时服务端返回默认值，不会 404 打断列表
+        const [candidatesRes, profileRes] = await Promise.all([
+          projectsApi.listCandidates(id),
+          profileApi.getProfile(id),
+        ])
+        return { raw, candidatesRes, profileRes }
       }),
     )
     if (myToken !== loadToken) return
@@ -203,8 +237,18 @@ export async function loadWorkspace() {
     const projects = []
     const candidates = []
     const failures = []
-    for (const { raw, candidatesRes } of responses) {
+    const profileFailures = []
+    for (const { raw, candidatesRes, profileRes } of responses) {
       const p = normalizeProjectRow(raw, prevProjects.get(String(raw?.id || '').trim()))
+      // 服务端画像优先（服务端无记录时返回默认值 = 「无记录才用默认」）
+      if (profileRes.ok) {
+        applyServerProfile(p, profileRes.data)
+      } else {
+        p.profileSource = 'local'
+        profileFailures.push(
+          `${p.id || '?'}：${profileRes.error}${profileRes.fixes?.[0] ? `（${profileRes.fixes[0]}）` : ''}`,
+        )
+      }
       projects.push(p)
       if (!candidatesRes.ok) {
         failures.push(`${p.id || '?'}：${candidatesRes.error}`)
@@ -232,7 +276,10 @@ export async function loadWorkspace() {
     workspace.candidates.splice(0, workspace.candidates.length, ...candidates)
     workspace.source = 'api'
     workspace.fromSeed = false
-    workspace.error = ''
+    // 画像读取失败属于「局部降级」：继续用默认值展示，但必须让用户看见原因
+    workspace.error = profileFailures.length
+      ? `项目画像读取失败（当前按默认值展示，保存会失败）：${profileFailures[0]}`
+      : ''
     workspace.updatedAt = new Date().toISOString()
   } catch (e) {
     if (myToken === loadToken) {
@@ -296,8 +343,9 @@ function backfillProjectPacks() {
 }
 
 /**
- * 新建项目：先落服务端（POST /projects），成功后再把契约外字段（扩展包/基线/能力/部署）
- * 补到内存项目上。失败返回 {ok:false,error,code,fixes,kind}，由页面显示 error + fixes[0]。
+ * 新建项目：先落服务端（POST /projects），再 PUT 画像（扩展包/基线/能力/部署），
+ * 最后补内存项目对象。失败返回 {ok:false,error,code,fixes,kind}，由页面显示 error + fixes[0]。
+ * 画像 PUT 失败不回滚项目（项目已落库），但把原因放进 profileWarning 由页面提示。
  */
 export async function addProject({
   id, name, kind, form, industry = '', owner, capabilities = [], accessModes = [], unverifiable = '',
@@ -339,8 +387,19 @@ export async function addProject({
   p.note = '已在服务端创建'
   workspace.projects.unshift(p)
   workspace.fromSeed = false
+
+  // 画像必须紧接着落库：否则新建时勾的扩展包/基线/能力/部署登记一刷新就回默认（本任务的核心缺陷）。
+  const saved = await saveProjectProfile(p.id)
+  let profileWarning = ''
+  if (!saved.ok) {
+    profileWarning = `项目已创建，但画像保存失败：${saved.error}${saved.fixes?.[0] ? `；${saved.fixes[0]}` : ''}`
+    p.note = `已在服务端创建（画像未落库：${saved.error}）`
+    workspace.error = profileWarning
+  }
   persist()
-  return { ok: true, data: p, project: p, error: '', code: '', fixes: [], kind: 'ok' }
+  return {
+    ok: true, data: p, project: p, error: '', code: '', fixes: [], kind: 'ok', profileWarning,
+  }
 }
 
 /** 覆盖项目的扩展包开关，返回项目对象；项目不存在返回 false */
@@ -459,6 +518,52 @@ export function setProjectDeploy(projectId, deploy) {
   return p
 }
 
+// ---------------- 项目画像落库（扩展包 / 基线 / 能力 / 部署） ----------------
+// 唯一写入口：先 PUT 服务端，成功后再更新内存；失败原样返回 {ok:false,error,code,fixes,kind}，
+// 由页面显示 error + fixes[0]（同 API 契约 §0）。幂等由服务端保证：同一份内容重复保存
+// 返回 changed:false，不新增审计事件。
+/**
+ * @param {string} projectId
+ * @param {{packs?:string[],baseline?:string[],capabilities?:string[],deploy?:object}} [patch]
+ *        省略的字段用项目对象上的当前值（即「整份画像」保存，不做局部覆盖歧义）。
+ */
+export async function saveProjectProfile(projectId, patch = {}) {
+  const p = workspace.projects.find((x) => x.id === projectId)
+  if (!p) {
+    return {
+      ok: false, data: null, error: '项目不存在或已被删除', code: 'ACC-404-001',
+      fixes: ['刷新项目列表后重试'], kind: 'notfound',
+    }
+  }
+  if (workspace.source !== 'api') return offlineWrite('保存项目画像')
+
+  const payload = {
+    packs: normalizePacks(patch.packs !== undefined ? patch.packs : p.packs),
+    baseline: normalizeBaselineIds(patch.baseline !== undefined ? patch.baseline : p.baseline),
+    capabilities: normalizeCapabilities(
+      patch.capabilities !== undefined ? patch.capabilities : p.capabilities,
+    ),
+    deploy: normalizeDeploy(patch.deploy !== undefined ? patch.deploy : p.deploy),
+  }
+
+  const res = await profileApi.saveProfile(p.id, payload)
+  if (!res.ok) {
+    // 失败不动内存：页面上的画像保持用户看到的最后一份，避免「显示成功其实没落库」
+    workspace.error = `项目画像保存失败：${res.error}`
+    return res
+  }
+
+  applyServerProfile(p, res.data)
+  p.note = res.data?.changed === false ? '画像已是最新（未重复写审计）' : '画像已保存到服务端'
+  workspace.fromSeed = false
+  workspace.error = ''
+  persist()
+  return {
+    ok: true, data: p, project: p, error: '', code: '', fixes: [], kind: 'ok',
+    changed: res.data?.changed !== false,
+  }
+}
+
 // 旧项目没有 deploy 字段：补一份空登记（必须在 DEPLOY_MODES/normalizeDeploy 初始化之后执行）
 backfillProjectDeploy()
 
@@ -496,87 +601,87 @@ const rawBaselineFile = Object.values(baselineModules)[0] || null
 const FALLBACK_FORM_NAMES = ['Windows桌面', 'Web后台', 'CLI工具', '服务端API', '移动App']
 
 const FALLBACK_ITEMS = [
-  { id: 'WIN-01', form: 'Windows桌面', name: '安装、升级、卸载可回滚', level: '必备', default: true,
+  { id: 'WIN-B01', form: 'Windows桌面', name: '安装、升级、卸载可回滚', level: '必备', default: true,
     why: '桌面端必须能被普通用户装上并卸干净；卸载残留会让下一版本升级失败。',
     judge: '安装 → 使用 → 卸载 → 再安装：检查安装目录、注册表、服务、开始菜单与快捷方式残留。',
     evidence: '安装/卸载前后目录与注册表快照、卸载日志、重装成功记录。' },
-  { id: 'WIN-02', form: 'Windows桌面', name: '异常退出后可恢复', level: '必备', default: true,
+  { id: 'WIN-B02', form: 'Windows桌面', name: '异常退出后可恢复', level: '必备', default: true,
     why: '桌面程序崩溃或断电后若丢数据，用户会直接判定不可用。',
     judge: '任务执行中强杀进程/断电，重启后检查未完成数据与恢复提示。',
     evidence: '崩溃转储、重启恢复截图、数据一致性校验结果。' },
-  { id: 'WIN-03', form: 'Windows桌面', name: '核心路径离线可用', level: '推荐', default: false,
+  { id: 'WIN-B03', form: 'Windows桌面', name: '核心路径离线可用', level: '推荐', default: false,
     why: '桌面端常见内网/弱网环境，核心功能不应依赖随时在线。',
     judge: '断网后启动并走完主流程，检查离线提示与本地缓存。',
     evidence: '断网操作录屏/截图、离线缓存文件清单。' },
-  { id: 'WIN-04', form: 'Windows桌面', name: '多显示器与高 DPI 适配', level: '可选', default: false,
+  { id: 'WIN-B04', form: 'Windows桌面', name: '多显示器与高 DPI 适配', level: '可选', default: false,
     why: '办公机常见 125%/150% 缩放与双屏，错位会直接影响可用性。',
     judge: '在 100%/150% 缩放、单屏/双屏下检查窗口位置与文字裁切。',
     evidence: '各缩放比例截图、窗口坐标与尺寸记录。' },
 
-  { id: 'WEB-01', form: 'Web后台', name: '登录态与权限拦截', level: '必备', default: true,
+  { id: 'WEB-B01', form: 'Web后台', name: '登录态与权限拦截', level: '必备', default: true,
     why: '后台页面天然按角色分工，越权可见/可操作是最常见的形态缺口。',
     judge: '用低权限账号直接访问高权限路由与接口，检查前端隐藏与服务端拦截。',
     evidence: '不同角色截图、越权请求响应（403/401）、路由守卫日志。' },
-  { id: 'WEB-02', form: 'Web后台', name: '列表分页、筛选与空态', level: '必备', default: true,
+  { id: 'WEB-B02', form: 'Web后台', name: '列表分页、筛选与空态', level: '必备', default: true,
     why: '后台以列表为主界面，数据量一大就会出现翻页丢筛选、空态无引导。',
     judge: '造 0 条/1 条/多页数据，验证分页、筛选、排序、空态与错误态。',
     evidence: '各状态截图、分页参数与接口响应。' },
-  { id: 'WEB-03', form: 'Web后台', name: '关键操作可审计', level: '推荐', default: false,
+  { id: 'WEB-B03', form: 'Web后台', name: '关键操作可审计', level: '推荐', default: false,
     why: '后台的增删改必须能追溯到人，否则出问题无法定责。',
     judge: '执行新建/修改/删除，检查审计日志的记录人、时间、对象与结果。',
     evidence: '审计页截图、日志导出文件。' },
-  { id: 'WEB-04', form: 'Web后台', name: '深链刷新不丢状态', level: '可选', default: false,
+  { id: 'WEB-B04', form: 'Web后台', name: '深链刷新不丢状态', level: '可选', default: false,
     why: '后台常用链接直接分享，刷新后筛选/页签丢失会显著降低效率。',
     judge: '在筛选/详情页直接刷新与粘贴链接，检查查询参数与页签恢复。',
     evidence: '刷新前后 URL 与页面状态截图。' },
 
-  { id: 'API-01', form: '服务端API', name: '鉴权与越权拦截', level: '必备', default: true,
+  { id: 'API-B01', form: '服务端API', name: '鉴权与越权拦截', level: '必备', default: true,
     why: 'API 没有界面兜底，鉴权一旦缺失就是直接的数据泄露。',
     judge: '无 token、过期 token、他人资源 ID 三类请求逐接口验证。',
     evidence: '请求/响应报文、状态码、越权用例清单。' },
-  { id: 'API-02', form: '服务端API', name: '错误码与幂等', level: '必备', default: true,
+  { id: 'API-B02', form: '服务端API', name: '错误码与幂等', level: '必备', default: true,
     why: '调用方靠错误码分支处理；重复提交没有幂等会造成脏数据。',
     judge: '构造参数缺失/类型错误/重复提交，检查错误码、提示与数据条数。',
     evidence: '接口响应样例、重复提交前后数据快照。' },
-  { id: 'API-03', form: '服务端API', name: '限流与超时', level: '推荐', default: false,
+  { id: 'API-B03', form: '服务端API', name: '限流与超时', level: '推荐', default: false,
     why: '没有限流和超时的 API 在异常流量下会整体拖垮。',
     judge: '压测超过阈值，检查限流响应与慢依赖超时后的降级。',
     evidence: '压测报告、限流/超时响应样例、监控曲线。' },
-  { id: 'API-04', form: '服务端API', name: '版本兼容与弃用策略', level: '可选', default: false,
+  { id: 'API-B04', form: '服务端API', name: '版本兼容与弃用策略', level: '可选', default: false,
     why: '接口一改就断老客户端，是服务端形态最常见的交付事故。',
     judge: '用旧版本参数调用新接口，检查兼容层与弃用告警。',
     evidence: '兼容性测试用例、弃用公告与版本路由配置。' },
 
-  { id: 'APP-01', form: '移动App', name: '弱网与断网提示', level: '必备', default: true,
+  { id: 'APP-B01', form: '移动App', name: '弱网与断网提示', level: '必备', default: true,
     why: '移动端网络随时变化，无提示的转圈会被用户当成死机。',
     judge: '模拟 2G/断网/超时，检查加载态、失败提示与重试入口。',
     evidence: '弱网工具配置、各状态截图/录屏。' },
-  { id: 'APP-02', form: '移动App', name: '权限申请与拒绝降级', level: '必备', default: true,
+  { id: 'APP-B02', form: '移动App', name: '权限申请与拒绝降级', level: '必备', default: true,
     why: '相机/存储/通知被拒绝后若直接崩溃，主流程就走不下去。',
     judge: '首次申请、拒绝、永久拒绝三种情况分别走主流程。',
     evidence: '系统权限弹窗截图、拒绝后的页面表现。' },
-  { id: 'APP-03', form: '移动App', name: '前后台切换状态保持', level: '推荐', default: false,
+  { id: 'APP-B03', form: '移动App', name: '前后台切换状态保持', level: '推荐', default: false,
     why: '移动端随时被切走，回来丢表单会让用户重复劳动。',
     judge: '填写一半切后台/锁屏再回来，检查表单与登录态。',
     evidence: '切换前后截图、进程被回收后的恢复记录。' },
-  { id: 'APP-04', form: '移动App', name: '深色模式与字号适配', level: '可选', default: false,
+  { id: 'APP-B04', form: '移动App', name: '深色模式与字号适配', level: '可选', default: false,
     why: '系统级深色模式与大字体会暴露写死颜色和固定高度的问题。',
     judge: '切换深色模式、放大系统字号，检查对比度与文字截断。',
     evidence: '各模式截图、对比度检测结果。' },
 
-  { id: 'CLI-01', form: 'CLI工具', name: '无网络可完成核心任务', level: '必备', default: true,
+  { id: 'CLI-B01', form: 'CLI工具', name: '无网络可完成核心任务', level: '必备', default: true,
     why: 'CLI 工具常在服务器/内网使用，联网依赖会把简单任务变复杂。',
     judge: '全程断网启动并完成一次完整任务，检查是否有隐藏联网请求。',
     evidence: '断网环境录屏、抓包记录。' },
-  { id: 'CLI-02', form: 'CLI工具', name: '退出码与错误输出可判定', level: '必备', default: true,
+  { id: 'CLI-B02', form: 'CLI工具', name: '退出码与错误输出可判定', level: '必备', default: true,
     why: 'CLI 要被脚本调用，退出码不稳就无法自动化。',
     judge: '成功/参数错误/权限不足/依赖缺失四类场景检查退出码与 stderr。',
     evidence: '命令与输出样例、退出码记录。' },
-  { id: 'CLI-03', form: 'CLI工具', name: '配置与输出格式稳定', level: '推荐', default: false,
+  { id: 'CLI-B03', form: 'CLI工具', name: '配置与输出格式稳定', level: '推荐', default: false,
     why: '配置文件与 stdout 是事实接口，随意改动会打断下游流水线。',
     judge: '用旧配置/旧参数运行新版本，检查兼容与弃用提示。',
     evidence: '样本配置、输出对比、兼容性说明。' },
-  { id: 'CLI-04', form: 'CLI工具', name: '帮助与补全可用', level: '可选', default: false,
+  { id: 'CLI-B04', form: 'CLI工具', name: '帮助与补全可用', level: '可选', default: false,
     why: '帮助信息缺失会让用户只能翻文档，补全能显著降低误用。',
     judge: '执行 --help 与子命令帮助，检查示例、参数说明与补全脚本。',
     evidence: '帮助输出截图、补全脚本安装验证。' },

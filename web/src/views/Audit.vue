@@ -1,328 +1,527 @@
 <template>
   <div>
+    <!-- 离线：审计页不展示任何伪造数据，只说明“读不到” -->
+    <el-alert
+      v-if="offline"
+      class="offline-bar"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="后端不可用：审计链当前只读、无法加载"
+      description="本页不会用示例数据冒充真实审计记录。恢复后端服务后点「刷新」或重新加载页面。"
+    />
+
     <div class="card">
       <div class="card-h">
         <b>审计日志</b>
-        <span class="sub">append-only · 谁 / 何时 / 对什么 / 改了什么</span>
-        <span class="right"><el-tag size="small" type="info" effect="plain">前端只读演示</el-tag></span>
+        <span class="sub">append-only 哈希链 · 谁 / 何时 / 对什么 / 改了什么</span>
+        <span class="right">
+          <el-tag size="small" type="info" effect="plain">服务端审计链 · 只读</el-tag>
+          <el-button size="small" :loading="loading" @click="reload(true)">刷新</el-button>
+        </span>
       </div>
 
-      <el-tabs v-model="tab">
-        <el-tab-pane label="全局流水" name="all">
-          <div class="row" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px">
-            <el-select v-model="actor" size="small" placeholder="按执行者" clearable style="width: 150px">
-              <el-option v-for="a in actors" :key="a" :label="a" :value="a" />
-            </el-select>
-            <el-select v-model="actionType" size="small" placeholder="动作类型" clearable style="width: 140px">
-              <el-option v-for="c in cats" :key="c" :label="c" :value="c" />
-            </el-select>
-            <span class="spacer"></span>
-            <span class="hint">显示 {{ filtered.length }} / 全部 {{ rows.length }} 条</span>
-          </div>
-
-          <el-table :data="filtered" size="small" max-height="430">
-            <el-table-column prop="at" label="时间" width="150" />
-            <el-table-column label="执行者" width="110">
-              <template #default="{ row }">
-                <el-tag
-                  size="small"
-                  :type="row.actor.includes('AI') ? 'warning' : row.actor === '系统' ? 'info' : ''"
-                  effect="plain"
-                >
-                  {{ row.actor }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="role" label="角色" width="85" />
-            <el-table-column label="动作类型" width="100">
-              <template #default="{ row }">
-                <el-tag size="small" :type="catTag(row.action)" effect="plain">{{ catOf(row.action) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="事件" width="180">
-              <template #default="{ row }"><span class="mono" style="font-size: 12px">{{ row.action }}</span></template>
-            </el-table-column>
-            <el-table-column prop="target" label="对象" width="160" />
-            <el-table-column prop="detail" label="说明" min-width="260" show-overflow-tooltip />
-            <template #empty>
-              <EmptyState title="没有符合条件的事件" desc="清空执行者或动作类型筛选，或确认审计是否已开启" />
-            </template>
-          </el-table>
-        </el-tab-pane>
-
-        <el-tab-pane :label="'按对象追溯（' + groups.length + '）'" name="object">
-          <div class="hint" style="margin-bottom: 10px">
-            按对象聚合，同一对象的全部事件收在一条时间线上：<b>谁提的、谁修的、谁签的</b>。
-            缺少的环节明确写“未发生”，不做推测；要追到底，点开对象看时间线顺序。
-          </div>
-
-          <el-collapse v-model="openTargets">
-            <el-collapse-item v-for="g in groups" :key="g.target" :name="g.target">
-              <template #title>
-                <div class="row" style="width: 100%; gap: 8px">
-                  <el-tag size="small" type="info" effect="plain">{{ g.type }}</el-tag>
-                  <b class="mono" style="font-size: 12.5px">{{ g.target }}</b>
-                  <span v-if="g.name && g.name.replace(/\s/g, '') !== g.target.replace(/\s/g, '')" class="hint" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ g.name }}</span>
-                  <span class="spacer"></span>
-                  <span class="hint">{{ g.items.length }} 个事件</span>
-                </div>
-              </template>
-
-              <div class="grid g3" style="margin-bottom: 10px">
-                <div class="trace-box">
-                  <div class="k">谁提的</div>
-                  <div class="v">{{ g.proposed ? g.proposed.actor : '未发生' }}</div>
-                  <div class="hint">{{ g.proposed ? g.proposed.action + ' · ' + g.proposed.at : '该对象没有提出/登记事件' }}</div>
-                </div>
-                <div class="trace-box">
-                  <div class="k">谁修的</div>
-                  <div class="v">{{ g.fixed ? g.fixed.actor : '未发生' }}</div>
-                  <div class="hint">{{ g.fixed ? g.fixed.action + ' · ' + g.fixed.at : '没有修复事件，未闭环' }}</div>
-                </div>
-                <div class="trace-box">
-                  <div class="k">谁签的</div>
-                  <div class="v">{{ g.signed ? g.signed.actor : '未发生' }}</div>
-                  <div class="hint">{{ g.signed ? g.signed.action + ' · ' + g.signed.at : '没有签字事件，结论未生效' }}</div>
-                </div>
-              </div>
-
-              <el-timeline>
-                <el-timeline-item
-                  v-for="(e, i) in g.items"
-                  :key="g.target + '-' + i + '-' + e.at"
-                  :timestamp="e.at"
-                  placement="top"
-                  :type="tlType(e.action)"
-                  :hollow="tlType(e.action) === 'info'"
-                >
-                  <div class="row" style="gap: 6px; flex-wrap: wrap">
-                    <span class="mono" style="font-size: 12px">{{ e.action }}</span>
-                    <el-tag size="small" effect="plain">{{ e.actor }}</el-tag>
-                    <el-tag size="small" type="info" effect="plain">{{ e.role }}</el-tag>
-                  </div>
-                  <div class="hint" style="margin-top: 2px">{{ e.detail }}</div>
-                </el-timeline-item>
-              </el-timeline>
-            </el-collapse-item>
-          </el-collapse>
-
-          <EmptyState v-if="!groups.length" title="暂无对象事件" desc="审计尚未产生记录，或对象字段为空" />
-        </el-tab-pane>
-      </el-tabs>
-    </div>
-
-    <div class="card">
-      <div class="card-h">
-        <b>登录审计</b>
-        <span class="sub">时间 / 账号 / 角色 / 来源 IP / 结果</span>
-        <span class="right"><el-tag size="small" type="warning" effect="dark">演示数据</el-tag></span>
+      <div class="row statusline">
+        <el-tag size="small" effect="plain" type="info">
+          当前角色：{{ roleLabel }}
+        </el-tag>
+        <el-tag size="small" effect="plain" :type="offline ? 'danger' : 'success'">
+          后端状态：{{ offline ? '离线' : '在线' }}
+        </el-tag>
+        <span class="hint">
+          数据源：GET /api/v1/audit（base64(seq) 倒序游标） + GET /api/v1/audit/verify（全链复算）
+        </span>
+        <span class="spacer"></span>
+        <span class="hint">admin/qs 可查全部；dev/wb/bb 仅本人或参与项目；client 403</span>
       </div>
-      <el-table :data="logins" size="small">
-        <el-table-column prop="at" label="时间" width="160" />
-        <el-table-column label="账号" width="120">
-          <template #default="{ row }"><span class="mono">{{ row.account }}</span></template>
-        </el-table-column>
-        <el-table-column prop="role" label="角色" width="110" />
-        <el-table-column label="来源 IP（演示）" width="150">
-          <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
-        </el-table-column>
-        <el-table-column label="结果" width="90">
+
+      <!-- 顶部状态卡：事件总数 / 链状态 / 尾哈希 / 最后写入时间 -->
+      <div class="grid g4 stats">
+        <div class="kpi">
+          <div class="k">事件总数</div>
+          <div class="v">{{ eventCount }}</div>
+          <div class="f">{{ verifyResult ? '来自 /audit/verify 全链复算' : '来自 /audit 列表 total' }}</div>
+        </div>
+        <div class="kpi" :class="chainState.cls">
+          <div class="k">链状态</div>
+          <div class="v chain-v">{{ chainState.text }}</div>
+          <div class="f">{{ chainState.foot }}</div>
+        </div>
+        <div class="kpi">
+          <div class="k">尾哈希前 16 位</div>
+          <div class="v mono hash-v">{{ tailShort }}</div>
+          <div class="f">sha256(canonical) · 最新一条</div>
+        </div>
+        <div class="kpi">
+          <div class="k">最后写入时间</div>
+          <div class="v time-v">{{ lastWriteAt }}</div>
+          <div class="f">列表最新一条（seq 最大）</div>
+        </div>
+      </div>
+
+      <!-- 校验结果横幅：失败必须红色并给出断裂 seq -->
+      <el-alert
+        v-if="verifyError"
+        class="err-bar"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="'链路复核失败：' + verifyError"
+        :description="verifyFixes.length ? '建议：' + verifyFixes[0] : '请检查后端日志或运行 python scripts/verify-audit.py 交叉验证'"
+      />
+      <el-alert
+        v-else-if="verifyResult && !verifyResult.chain_ok"
+        class="err-bar"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="brokenTitle"
+      >
+        <template #default>
+          <div>{{ brokenDesc }}</div>
+          <div v-if="verifyResult.problems.length" class="problem-list">
+            <div v-for="(p, i) in verifyResult.problems" :key="i" class="problem-item">· {{ p }}</div>
+            <div v-if="verifyResult.problems_total > verifyResult.problems.length" class="hint">
+              仅显示前 {{ verifyResult.problems.length }} 条，共 {{ verifyResult.problems_total }} 条问题。
+            </div>
+          </div>
+        </template>
+      </el-alert>
+      <el-alert
+        v-else-if="verifyResult"
+        class="ok-bar"
+        type="success"
+        :closable="false"
+        show-icon
+        :title="'审计链校验通过：' + verifyResult.events + ' 条事件，尾哈希 ' + tailShort + '…'"
+        description="逐条按 scripts/verify-audit.py 的 canonical 复算 hash，并校验 prev_hash 链与 seq 连续性。"
+      />
+
+      <el-alert
+        v-if="loadError && !offline"
+        class="err-bar"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="'加载失败：' + loadError"
+        :description="loadFixes.length ? '建议：' + loadFixes[0] : ''"
+      />
+
+      <!-- 筛选：服务端过滤（target / actor / action） -->
+      <div class="row filters">
+        <el-input
+          v-model="filters.target"
+          size="small"
+          placeholder="target（精确）"
+          clearable
+          style="width: 190px"
+          @keyup.enter="reload(true)"
+        />
+        <el-input
+          v-model="filters.actor"
+          size="small"
+          placeholder="actor（user_id）"
+          clearable
+          style="width: 180px"
+          @keyup.enter="reload(true)"
+        />
+        <el-input
+          v-model="filters.action"
+          size="small"
+          placeholder="action（如 api.request）"
+          clearable
+          style="width: 200px"
+          @keyup.enter="reload(true)"
+        />
+        <el-button size="small" type="primary" :loading="loading" @click="reload(true)">查询</el-button>
+        <el-button v-if="hasFilter" size="small" text @click="resetFilters">清空筛选</el-button>
+        <span class="spacer"></span>
+        <el-button size="small" :loading="verifying" @click="runVerify(true)">重新校验链</el-button>
+      </div>
+
+      <el-table
+        v-loading="loading"
+        :data="rows"
+        size="small"
+        row-key="seq"
+        class="audit-table"
+        @row-click="openRow"
+      >
+        <el-table-column label="时间" width="168">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.ok ? 'success' : 'danger'" effect="plain">{{ row.ok ? '成功' : '失败' }}</el-tag>
+            <span class="mono">{{ fmtAt(row.at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="note" label="说明" min-width="280" />
+        <el-table-column label="actor" width="150">
+          <template #default="{ row }">
+            <span class="mono">{{ row.actor || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="role" width="82">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain" type="info">{{ row.role || '—' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="action" min-width="170">
+          <template #default="{ row }">
+            <span class="mono">{{ row.action }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="target" min-width="170" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono">{{ row.target || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="hash" width="132">
+          <template #default="{ row }">
+            <span class="mono" :title="row.hash">{{ hashShort(row.hash) }}</span>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <EmptyState
+            :title="offline ? '后端不可用，无法加载审计' : hasFilter ? '没有符合条件的审计事件' : '暂无审计事件'"
+            :desc="offline ? '恢复后端后刷新；离线不展示任何伪造审计数据' : hasFilter ? '清空筛选条件，或确认当前角色的查询范围' : '系统还没有写入任何审计事件'"
+          />
+        </template>
       </el-table>
-      <div class="hint" style="margin-top: 8px">
-        <b>演示数据</b>：账号、IP、失败次数均为本地构造，不代表真实登录来源，也不能作为安全事件证据。
-        真实实现由服务端记录登录结果，与操作审计进入同一 append-only 流。
+
+      <div class="row pager">
+        <span class="hint">
+          已加载 {{ rows.length }} 条 / 匹配 {{ total }} 条 · 倒序（seq DESC）· 分页只用 cursor=base64(seq)，不用 offset
+        </span>
+        <span class="spacer"></span>
+        <el-button
+          v-if="nextCursor"
+          size="small"
+          type="primary"
+          plain
+          :loading="loading"
+          :disabled="offline"
+          @click="loadMore"
+        >加载更多</el-button>
+        <span v-else class="hint">已到末页</span>
       </div>
     </div>
 
-    <div class="grid g2" style="margin-top: 12px">
-      <div class="card">
-        <div class="card-h"><b>审计事件清单</b><span class="sub">不可改、不可删</span></div>
-        <div class="hint" style="line-height: 2">
-          submission.created / rejected（含原因）<br />
-          finding.opened / fixed / reverified / disputed / closed / waived<br />
-          evidence.read（谁读了什么，含 AI）<br />
-          candidate.frozen / superseded<br />
-          gate.evaluated / signature.created / waiver.granted / waiver.expired<br />
-          standards.read / llm.invoked
+    <!-- 复核详情：问题列表与两个实现的交叉验证入口 -->
+    <div class="card">
+      <div class="card-h">
+        <b>链路复核明细</b>
+        <span class="sub">与离线校验脚本同源：scripts/verify-audit.py</span>
+        <span class="right">
+          <el-tag size="small" :type="verifyResult && verifyResult.chain_ok ? 'success' : verifyResult ? 'danger' : 'info'" effect="plain">
+            {{ chainState.text }}
+          </el-tag>
+        </span>
+      </div>
+      <div class="grid g3">
+        <div class="trace-box">
+          <div class="k">复算事件数</div>
+          <div class="v">{{ verifyResult ? verifyResult.events : '—' }}</div>
+          <div class="hint">{{ verifyResult ? '按 seq 升序逐条复算' : '尚未校验' }}</div>
+        </div>
+        <div class="trace-box">
+          <div class="k">第一处断裂</div>
+          <div class="v">{{ verifyResult && verifyResult.broken_at !== null ? 'seq=' + verifyResult.broken_at : '无' }}</div>
+          <div class="hint">{{ verifyResult && verifyResult.chain_ok ? 'prev_hash / hash / seq 全部连续' : '断裂 seq 由服务端返回' }}</div>
+        </div>
+        <div class="trace-box">
+          <div class="k">交叉验证命令</div>
+          <div class="v mono" style="font-size: 12px">python scripts/verify-audit.py --db &lt;db&gt;</div>
+          <div class="hint">离线脚本与端点必须得到同一个结论</div>
         </div>
       </div>
+      <div v-if="verifyResult && !verifyResult.chain_ok && verifyResult.problems.length" class="problem-list" style="margin-top: 10px">
+        <div class="problem-item" v-for="(p, i) in verifyResult.problems" :key="'d' + i">· {{ p }}</div>
+      </div>
+      <div class="hint" style="margin-top: 10px">
+        复算位置：<code>server/api_audit.cpp</code> 的 <code>canonical_json</code> + <code>handle_verify</code>；
+        键序固定为 <code>action, actor, at, detail, prev_hash, role, seq, server_at, target</code>，
+        中文原样 UTF-8，键排序、无空格、先取号再算哈希。
+      </div>
+    </div>
 
-      <div class="card">
-        <div class="card-h"><b>AI 调用留痕</b><span class="sub">为什么要有</span></div>
-        <el-table :data="llm" size="small">
-          <el-table-column prop="k" label="字段" width="120" />
-          <el-table-column prop="v" label="内容" min-width="220" />
-        </el-table>
-        <div class="hint" style="margin-top: 8px">
-          没有这行记录，「这个结论是 AI 想的」就无法复核，也无法统计「AI 提的假设有多少被证实」。
+    <!-- 单条详情：detail 是 JSON 时美化显示 -->
+    <el-drawer v-model="drawer" :title="drawerTitle" size="720px">
+      <template v-if="current">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="seq">{{ current.seq }}</el-descriptions-item>
+          <el-descriptions-item label="时间">{{ current.at }}</el-descriptions-item>
+          <el-descriptions-item label="actor">{{ current.actor }}</el-descriptions-item>
+          <el-descriptions-item label="role">{{ current.role }}</el-descriptions-item>
+          <el-descriptions-item label="action">{{ current.action }}</el-descriptions-item>
+          <el-descriptions-item label="target">{{ current.target || '—' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <div class="detail-block">
+          <div class="detail-k">hash</div>
+          <div class="mono break">{{ current.hash }}</div>
         </div>
-      </div>
-    </div>
+        <div class="detail-block">
+          <div class="detail-k">prev_hash</div>
+          <div class="mono break">{{ current.prev_hash }}</div>
+        </div>
+        <div class="detail-block">
+          <div class="detail-k">detail（JSON 美化）</div>
+          <pre class="detail-json">{{ prettyDetail }}</pre>
+        </div>
 
-    <div class="card" style="margin-top: 12px">
-      <div class="hint">
-        审计事件 <b>append-only</b>：前端只读，不可修改、不可删除；更正通过追加新事件表达，不覆盖历史。
-      </div>
-    </div>
+        <div class="hint" style="margin-top: 10px">
+          审计记录 append-only：不可修改、不可删除；更正只能追加新事件，不覆盖历史。
+        </div>
+      </template>
+      <EmptyState v-else title="未选择事件" desc="点列表任意一行查看该条审计的完整 detail" />
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { audit as seedAudit, deliverables, findings, gates, waivers } from '@/data/mock'
-import { app } from '@/stores/app'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import EmptyState from '@/components/EmptyState.vue'
+import { session } from '@/auth/session'
+import { getAudit, listAudit, verifyAudit } from '@/api/audit'
 
-const tab = ref('all')
-const actor = ref('')
-const actionType = ref('')
-const openTargets = ref([])
+const PAGE_LIMIT = 50
 
-const rows = computed(() => {
-  const seen = new Set()
-  return [...app.audit, ...seedAudit]
-    .filter((e) => {
-      const key = `${e.at}|${e.actor}|${e.action}|${e.target}`
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .slice()
-    .sort((a, b) => b.at.localeCompare(a.at))
+const rows = ref([])
+const nextCursor = ref('')
+const total = ref(0)
+const loading = ref(false)
+const verifying = ref(false)
+const offline = ref(false)
+const loadError = ref('')
+const loadFixes = ref([])
+const verifyError = ref('')
+const verifyFixes = ref([])
+const verifyResult = ref(null)
+
+const filters = reactive({ target: '', actor: '', action: '' })
+
+const ROLE_LABEL = {
+  admin: '管理员',
+  qs: '验收方',
+  dev: '开发',
+  wb: '白盒',
+  bb: '黑盒',
+  client: '甲方（只读）',
+}
+
+const roleLabel = computed(() => ROLE_LABEL[session.user?.role] || session.user?.role || '未登录')
+const hasFilter = computed(() => !!(filters.target.trim() || filters.actor.trim() || filters.action.trim()))
+
+function fmtAt(v) {
+  const s = String(v || '')
+  if (!s) return '—'
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) return s
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+const lastWriteAt = computed(() => (rows.value.length ? fmtAt(rows.value[0].at) : '—'))
+const tailShort = computed(() => {
+  const h = verifyResult.value?.tail_hash || ''
+  return h ? h.slice(0, 16) : '—'
 })
+const eventCount = computed(() => (verifyResult.value ? verifyResult.value.events : total.value))
 
-const actors = computed(() => [...new Set(rows.value.map((e) => e.actor))])
-
-function catOf(action) {
-  if (action.startsWith('finding.') || action === '新增缺口') return '缺口'
-  if (action.startsWith('evidence.')) return '证据'
-  if (action.startsWith('submission.')) return '提交'
-  if (action.startsWith('candidate.')) return '候选'
-  if (action.startsWith('signature.')) return '签字'
-  if (action.startsWith('waiver.')) return '豁免'
-  if (action.startsWith('gate.') || action === '未通过' || action === '通过') return '门禁'
-  if (action.startsWith('standards.')) return '标准'
-  if (action === '导出') return '导出'
-  if (action.startsWith('notification.')) return '消息'
-  if (action.startsWith('auth.')) return '登录'
-  return '其他'
-}
-
-function catTag(action) {
-  return {
-    缺口: 'danger',
-    证据: 'success',
-    提交: 'warning',
-    候选: 'info',
-    签字: 'danger',
-    豁免: 'warning',
-    门禁: 'danger',
-    标准: 'info',
-    导出: '',
-    消息: 'info',
-    登录: 'info',
-    其他: 'info',
-  }[catOf(action)]
-}
-
-const cats = computed(() => [...new Set(rows.value.map((e) => catOf(e.action)))])
-
-const filtered = computed(() =>
-  rows.value.filter(
-    (e) => (!actor.value || e.actor === actor.value) && (!actionType.value || catOf(e.action) === actionType.value),
-  ),
-)
-
-function targetType(t) {
-  if (/^F-/.test(t)) return '缺口'
-  if (/^GATE-/.test(t)) return '门禁'
-  if (/^W-/.test(t)) return '豁免'
-  if (/^S-/.test(t)) return '签字'
-  if (/^SUB-/.test(t)) return '提交'
-  if (/^EV-/.test(t)) return '证据'
-  if (/^C-/.test(t)) return '候选'
-  if (/^PACK-/.test(t)) return '标准包'
-  if (/^D-/.test(t)) return '交付物'
-  return '其他'
-}
-
-function targetName(t) {
-  const f = findings.find((x) => x.id === t)
-  if (f) return f.title
-  const g = gates.find((x) => x.id === t)
-  if (g) return g.item
-  const w = waivers.find((x) => x.id === t)
-  if (w) return w.reason
-  const d = deliverables.find((x) => x.id === t)
-  if (d) return d.name
-  if (t === '验收包 (草案)') return '导出草案（报告 + 缺口清单 + manifest）'
-  return ''
-}
-
-const PROPOSE = ['finding.opened', 'waiver.requested', 'gate.evaluated', 'candidate.frozen', 'evidence.created', 'submission.created']
-const FIX = ['finding.fixed']
-
-function tlType(action) {
-  const c = catOf(action)
-  if (c === '缺口' || c === '签字' || c === '门禁') return 'danger'
-  if (c === '提交' || c === '豁免') return 'warning'
-  if (c === '证据' || c === '候选') return 'success'
-  return 'info'
-}
-
-const groups = computed(() => {
-  const map = new Map()
-  for (const e of rows.value) {
-    if (!e.target) continue
-    if (!map.has(e.target)) map.set(e.target, [])
-    map.get(e.target).push(e)
+const chainState = computed(() => {
+  const v = verifyResult.value
+  if (!v) {
+    return { text: '未校验', cls: '', foot: '点「重新校验链」执行 /audit/verify' }
   }
-  return [...map.entries()]
-    .map(([target, items]) => ({
-      target,
-      items,
-      type: targetType(target),
-      name: targetName(target),
-      proposed: items.find((e) => PROPOSE.includes(e.action) || e.action === '新增缺口' || e.action === '未通过') || null,
-      fixed: items.find((e) => FIX.includes(e.action)) || null,
-      signed: items.find((e) => e.action === 'signature.created') || null,
-    }))
-    .sort((a, b) => b.items[0].at.localeCompare(a.items[0].at))
+  if (v.chain_ok) {
+    return { text: '正常', cls: 'ok', foot: 'prev_hash / hash / seq 全部连续' }
+  }
+  if (v.events === 0) {
+    return { text: '空链', cls: 'bad', foot: '没有任何审计事件' }
+  }
+  if (v.broken_at !== null) {
+    return { text: '断在第 ' + v.broken_at + ' 条', cls: 'bad', foot: '第一处断裂 seq=' + v.broken_at }
+  }
+  return { text: '异常', cls: 'bad', foot: '复核未通过，见问题列表' }
 })
 
-// 首次切到「按对象追溯」时，默认展开最能说明“谁提的 / 谁修的”的对象
-watch(tab, (v) => {
-  if (v !== 'object' || openTargets.value.length) return
-  const best = groups.value.find((g) => g.proposed && g.fixed) || groups.value[0]
-  if (best) openTargets.value = [best.target]
+const brokenTitle = computed(() => {
+  const v = verifyResult.value
+  if (!v) return ''
+  if (v.events === 0) return '审计链校验失败：没有任何审计事件'
+  if (v.broken_at !== null) return '审计链断裂：第一处 seq=' + v.broken_at
+  return '审计链校验失败'
 })
 
-const logins = [
-  { at: '2026-12-08 17:41', account: 'admin', role: '验收方', ip: '10.20.31.14', ok: true, note: '本机演示登录（会话 30 分钟闲置登出）' },
-  { at: '2026-12-08 17:40', account: 'admin', role: '验收方', ip: '10.20.31.14', ok: false, note: '密码错误（第 1 次，统一提示不暴露账号是否存在）' },
-  { at: '2026-12-08 16:59', account: 'dev', role: '开发', ip: '10.20.31.77', ok: false, note: '密码连续错误 3 次 → 临时锁定（演示：刷新解除）' },
-  { at: '2026-12-08 15:22', account: 'wb', role: '白盒', ip: '10.20.31.51', ok: true, note: '正常登录' },
-  { at: '2026-12-08 14:05', account: 'bb', role: '黑盒', ip: '10.20.31.52', ok: true, note: '正常登录' },
-  { at: '2026-12-07 23:02', account: '（未知）', role: '—', ip: '203.0.113.8', ok: false, note: '账号不存在 · 与密码错误返回同一提示' },
-  { at: '2026-12-07 23:01', account: 'admin', role: '验收方', ip: '203.0.113.8', ok: false, note: '密码错误（第 3 次，临时锁定）' },
-]
+const brokenDesc = computed(() => {
+  const v = verifyResult.value
+  if (!v) return ''
+  const head = '共复算 ' + v.events + ' 条事件；下方是服务端返回的问题列表。'
+  return v.problems_total > v.problems.length
+    ? head + '（共 ' + v.problems_total + ' 条，仅显示前 ' + v.problems.length + ' 条）'
+    : head
+})
 
-const llm = [
-  { k: '模型', v: 'local-qwen-14b / rev 2026-11-20' },
-  { k: 'prompt 哈希', v: 'sha256:9f2c…a71e' },
-  { k: '输入证据', v: 'EV-0130 / EV-0131 / EV-0132' },
-  { k: '输出哈希', v: 'sha256:31ab…c902' },
-  { k: '时间', v: '2026-12-08 09:08:21' },
-  { k: '结论是否采用', v: '否（仅作假设，判定由规则产生）' },
-]
+function hashShort(h) {
+  return h ? String(h).slice(0, 12) : '—'
+}
+
+const drawer = ref(false)
+const current = ref(null)
+const drawerTitle = computed(() => (current.value ? `审计 #${current.value.seq} · ${current.value.action}` : '审计详情'))
+const prettyDetail = computed(() => {
+  const raw = String(current.value?.detail || '')
+  if (!raw) return '（空）'
+  try {
+    const parsed = JSON.parse(raw)
+    return JSON.stringify(parsed, null, 2)
+  } catch {
+    return raw
+  }
+})
+
+function errText(r) {
+  const fixes = Array.isArray(r?.fixes) ? r.fixes.filter(Boolean) : []
+  return [r?.error || '请求失败', fixes[0]].filter(Boolean).join(' · ')
+}
+
+/**
+ * 拉列表。reset=true 时重置游标与已加载数据；否则用 next_cursor 追加。
+ */
+async function reload(reset = true) {
+  if (offline.value && !reset) return
+  if (reset) {
+    nextCursor.value = ''
+    rows.value = []
+  }
+  loading.value = true
+  loadError.value = ''
+  loadFixes.value = []
+
+  const r = await listAudit({
+    target: filters.target,
+    actor: filters.actor,
+    action: filters.action,
+    cursor: reset ? '' : nextCursor.value,
+    limit: PAGE_LIMIT,
+  })
+
+  loading.value = false
+  if (!r.ok) {
+    if (r.kind === 'network') offline.value = true
+    loadError.value = r.error || '请求失败'
+    loadFixes.value = r.fixes || []
+    return
+  }
+
+  offline.value = false
+  rows.value = reset ? r.items : rows.value.concat(r.items)
+  nextCursor.value = r.next_cursor
+  total.value = r.total
+}
+
+async function loadMore() {
+  if (!nextCursor.value) return
+  await reload(false)
+}
+
+function resetFilters() {
+  filters.target = ''
+  filters.actor = ''
+  filters.action = ''
+  reload(true)
+}
+
+/**
+ * 全链复核。showToast=true 用于「重新校验链」按钮的手动反馈；
+ * 首次进页面也调用，但只在横幅/状态卡里体现。
+ */
+async function runVerify(showToast = false) {
+  verifying.value = true
+  verifyError.value = ''
+  verifyFixes.value = []
+  const r = await verifyAudit()
+  verifying.value = false
+
+  if (!r.ok) {
+    if (r.kind === 'network') offline.value = true
+    verifyError.value = r.error || '请求失败'
+    verifyFixes.value = r.fixes || []
+    if (showToast) ElMessage.error('链路复核失败：' + errText(r))
+    return
+  }
+
+  offline.value = false
+  verifyResult.value = r
+  if (!showToast) return
+  if (r.chain_ok) {
+    ElMessage.success(`审计链正常：${r.events} 条事件，尾哈希 ${String(r.tail_hash).slice(0, 16)}…`)
+  } else if (r.broken_at !== null) {
+    ElMessage.error(`审计链断裂：第一处 seq=${r.broken_at}`)
+  } else {
+    ElMessage.error('审计链校验失败：' + (r.problems[0] || '见问题列表'))
+  }
+}
+
+async function openRow(row) {
+  current.value = row
+  drawer.value = true
+  // 单条接口用于确认权限边界与最新内容；失败时仍展示列表行（不阻断查看）
+  const r = await getAudit(row.seq)
+  if (r.ok && r.item && r.item.seq) current.value = r.item
+}
+
+onMounted(async () => {
+  await Promise.all([reload(true), runVerify(false)])
+})
 </script>
 
 <style scoped>
+.statusline {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.stats {
+  margin-bottom: 12px;
+}
+.kpi .v.chain-v {
+  font-size: 20px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpi .v.hash-v {
+  font-size: 15px;
+  letter-spacing: 0.2px;
+  word-break: break-all;
+}
+.kpi .v.time-v {
+  font-size: 15px;
+  font-weight: 600;
+}
+.filters {
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.err-bar,
+.ok-bar {
+  margin-bottom: 10px;
+}
+.problem-list {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.8;
+  max-height: 220px;
+  overflow: auto;
+}
+.problem-item {
+  font-family: Consolas, 'Courier New', monospace;
+  color: #b91c1c;
+  word-break: break-all;
+}
+.pager {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
 .trace-box {
   border: 1px solid var(--ah-border);
   border-radius: 8px;
@@ -338,9 +537,29 @@ const llm = [
   font-weight: 600;
   margin: 2px 0;
 }
-.trace-box .hint {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.detail-block {
+  margin-top: 12px;
+}
+.detail-k {
+  color: var(--ah-text-3);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.detail-json {
+  background: #f7f9fc;
+  border: 1px solid var(--ah-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 420px;
+  overflow: auto;
+  margin: 0;
+}
+.break {
+  word-break: break-all;
 }
 </style>

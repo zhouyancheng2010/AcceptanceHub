@@ -1,0 +1,49 @@
+# AcceptanceHub 便携版说明
+#
+# 需要 Windows 10/11 x64。解压到任意可写目录（路径含中文/空格也可以），
+# 双击「启动.cmd」即可；不需要管理员权限，不写注册表，不装服务。
+
+## 一次启动做了什么
+#
+#   0. 若解压路径含中文/非 ASCII 字符：把 nginx 与 web 自动同步到
+#      %LOCALAPPDATA%\AcceptanceHub\portable-runtime（纯英文路径）再运行。
+#      原因：官方 nginx for Windows 用 ANSI 文件 API，中文路径会报 1113 错误。
+#      后端与数据库始终留在解压目录，缓存目录可随时删除。
+#   1. 自动挑两个本机空闲端口：前端（nginx）默认从 18080 起，后端从 18124 起；
+#   2. 启动后端 accepthub-server.exe（--host 127.0.0.1，只监听回环）；
+#   3. 生成 nginx 配置并启动内置 nginx，托管前端并反代 /api/；
+#   4. 等 /api/v1/health 与首页都 200 后打开默认浏览器；
+#   5. 在窗口里按回车（或直接关窗口）就会停止 nginx 与后端。
+
+## 数据与备份
+#
+#   数据库：data\accepthub.db（SQLite，WAL 模式，同目录还有 -wal/-shm）
+#   日志  ：data\logs\server.out.log、server.err.log、nginx-*.log
+#   备份  ：先停止服务，再把整个 data\ 目录复制走即可。
+#   重置  ：停止服务后删除 data\ 目录（会丢掉全部账号与业务数据，慎重）。
+
+## 首次登录 / 邀请码
+#
+#   注册需要邀请码。本便携版默认注入 AH_INVITE=AH-LOCAL-INVITE（只对本机生效），
+#   在注册页填这个邀请码即可。若想换一个：
+#       set AH_INVITE=你的邀请码
+#       启动.cmd
+#   第一个注册的账号不会自动成为管理员；角色在服务端库里维护（详见交付文档）。
+
+## 停止与端口
+#
+#   正常停止：启动窗口里按回车。
+#   窗口被直接关掉：双击「停止.cmd」清理残留进程。
+#   指定端口：启动.cmd -WebPort 18081 -ApiPort 18125
+#   只验证不弹浏览器：启动.cmd -NoBrowser
+
+## 安全边界
+#
+#   - 后端只监听 127.0.0.1，局域网其它机器访问不到（不会弹 Windows 防火墙）；
+#   - 需要多人访问请用 Docker/NAS 形态，并在前面加 TLS 反向代理。
+
+## 版本
+#
+#   版本号与 BUILD_ID 在启动窗口里打印，也可访问：
+#       http://127.0.0.1:<前端端口>/api/v1/health
+#   返回里的 data.build_id 必须与安装包文件名中的 BUILD_ID 一致（DEP-B42）。

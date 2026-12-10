@@ -639,7 +639,7 @@ import {
   SHA256_RE, addCandidate, addProject, baselineCoverage, baselineItemsForForm,
   baselineItemsForProject, cloneProject, countCapabilities, freezeCandidate,
   groupBaselineByLevel, loadWorkspace, matchBaselineForm, normalizeBaselineIds,
-  setProjectBaseline, setProjectPacks, workspace,
+  saveProjectProfile, workspace,
 } from '@/stores/workspace'
 
 const projects = workspace.projects
@@ -979,20 +979,31 @@ function toggleBaseEdit() {
   baseEditIds.value = normalizeBaselineIds(baseProject.value?.baseline)
 }
 
-function saveBaseEdit() {
+async function saveBaseEdit() {
   if (!canEdit.value) {
     ElMessage.warning('甲方只读：不能修改基线')
     return
   }
   const row = baseProject.value
   if (!row) return
-  const p = setProjectBaseline(row.id, baseEditIds.value)
-  if (!p) { ElMessage.error('项目不存在或已被删除'); return }
+  // 只提交该形态下真实存在的条目 id（服务端还会按 ^[A-Z]{2,6}-B\d{2,3}$ 再校验一次）
+  const items = baselineItemsForProject(row)
+  const valid = new Set(items.map((it) => it.id))
+  const ids = items.length
+    ? normalizeBaselineIds(baseEditIds.value).filter((id) => valid.has(id))
+    : []
+  // 落服务端：失败显示 error + fixes[0]，不假装保存成功
+  const r = await saveProjectProfile(row.id, { baseline: ids })
+  if (!r.ok) {
+    ElMessage.error(errorText(r))
+    return
+  }
+  const p = r.project || r.data
   const c = baselineCoverage(p)
   logAudit('调整基线', p.name, `基线 ${c.checked}/${c.required}`)
   notify('形态基线已更新', 'success', `${p.name}：已选 ${c.checked}/${c.required}，缺失 ${c.missing.length} 项`, '/projects')
   baseEdit.value = false
-  ElMessage.success(`已保存：${c.checked}/${c.required}`)
+  ElMessage.success(`已保存到服务端：${c.checked}/${c.required}`)
 }
 
 // 包统计：优先 items[].pack（真实条目），其次 packs 汇总；两者都没有则显示「—」并降级，不报错
@@ -1100,15 +1111,20 @@ function toggleEditPack(id, v) {
   packEditIds.value = PACKS.map((p) => p.id).filter((x) => x === CORE_PACK || set.has(x))
 }
 
-function savePackEdit() {
+async function savePackEdit() {
   const row = packEditProject.value
   if (!row) return
-  const p = setProjectPacks(row.id, packEditIds.value)
-  if (!p) { ElMessage.error('项目不存在或已被删除'); return }
+  // 落服务端：扩展包是画像的一部分，刷新后必须还在（原缺陷：只活在前端内存）
+  const r = await saveProjectProfile(row.id, { packs: packEditIds.value })
+  if (!r.ok) {
+    ElMessage.error(errorText(r))
+    return
+  }
+  const p = r.project || r.data
   logAudit('调整扩展包', p.name, '包：' + p.packs.join('+'))
   notify('扩展包已更新', 'success', `${p.name}：${p.packs.join(' + ')}`, '/projects')
   packEditDlg.value = false
-  ElMessage.success('已保存：' + p.packs.join(' + '))
+  ElMessage.success('已保存到服务端：' + p.packs.join(' + '))
 }
 
 const capDrawer = ref(false)
@@ -1189,6 +1205,8 @@ async function createProject() {
     ElMessage.error(createError.value)
     return
   }
+  // 项目已落库但画像 PUT 失败：不回滚，但必须说清楚（否则刷新后四项配置会“消失”）
+  if (r.profileWarning) ElMessage.warning(r.profileWarning)
   const p = r.project || r.data
   logAudit('新建项目', p.name, `ID ${p.id}；基线 ${baseline.length}/${baselineItems.value.length}；包：${packs.join('+')}`)
   notify('项目已创建', 'success', `${p.name}（${p.id}），包 ${packs.join(' + ')}，已选能力 ${caps.length} 条，基线 ${baseline.length}/${baselineItems.value.length}；下一步：登记候选版本`, '/projects')
