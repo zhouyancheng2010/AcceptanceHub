@@ -28,10 +28,29 @@ try {
     $src = Join-Path 'packaging' $f
     if (Test-Path $src) { Copy-Item $src (Join-Path $stage 'packaging') -Force }
   }
-  foreach ($f in (Get-ChildItem 'docs' -File -Filter '*.md' | Where-Object { $_.Length -gt 0 })) {
+  # 交付文档 §0 会列出 offline.zip 自己的哈希 —— 装进包内必然自相矛盾（WB6 两轮都报）。
+  # 因此包内不放这份文档，改为生成"交付物清单.txt"（列出除自身外的 4 件 + 说明）。
+  foreach ($f in (Get-ChildItem 'docs' -File -Filter '*.md' |
+      Where-Object { $_.Length -gt 0 -and $_.Name -ne '交付_安装包与部署_V1.0.md' })) {
     Copy-Item $f.FullName (Join-Path $stage 'docs') -Force
   }
   # 不复制 dist 的清单：它列的是 dist 里的 exe/msi，而包内只有 portable.zip（WB5-CHK-08）
+
+  # 包内交付物清单（不含 offline.zip 自身，避免自引用）
+  $listLines = @(
+    "AcceptanceHub 交付物清单（BUILD_ID: $bid）",
+    "",
+    "本包内 portable.zip 的 SHA256 见 SHA256SUMS.txt；其余四件在交付目录中：",
+    ""
+  )
+  foreach ($f in (Get-ChildItem $Dist -File |
+      Where-Object { $_.Name -like "AcceptanceHub-*-$bid-*" -and $_.Name -notlike '*offline.zip' })) {
+    $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $listLines += ("{0}  {1}" -f $h, $f.Name)
+  }
+  $listLines += @("", "注：交付文档《交付_安装包与部署_V1.0.md》不在包内——它的 §0 列有 offline.zip 自身哈希，装进来会自相矛盾。")
+  [System.IO.File]::WriteAllText((Join-Path $stage '交付物清单.txt'), (($listLines -join "`n") + "`n"),
+    (New-Object System.Text.UTF8Encoding($false)))
 
   $readme = @"
 AcceptanceHub 离线交付包

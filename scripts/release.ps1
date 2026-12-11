@@ -82,6 +82,13 @@ foreach ($form in @('portable', 'nsis', 'msi')) {
   if ($LASTEXITCODE -ne 0) { Fail "打包 $form 失败" }
 }
 
+# ---- 3.5 签安装包（必须在打包之后、算哈希之前）----
+if (-not $SkipSign) {
+  Step '3.5/8 签名安装包（setup.exe / setup.msi）'
+  & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-artifacts.ps1 -SignInstallers
+  if ($LASTEXITCODE -ne 0) { Write-Host '  [警告] 安装包签名失败，继续' -ForegroundColor Yellow }
+}
+
 # ---- 4 容器 ----
 if (-not $SkipDocker) {
   Step '4/8 构建容器镜像并导出 tar.gz'
@@ -113,6 +120,11 @@ Step '6/8 生成 SHA256SUMS.txt'
 Step '7/8 按真实文件重写交付文档 §0'
 & python scripts/update-delivery-doc.py
 if ($LASTEXITCODE -ne 0) { Fail '更新交付文档失败' }
+
+# ---- 7.5 生成交付报告（统一一次，不含绝对路径）----
+Step '7.5/8 生成打包报告'
+& python scripts/gen-pack-report.py
+if ($LASTEXITCODE -ne 0) { Fail '生成打包报告失败' }
 
 # ---- 8 验证 ----
 Step '8/8 验证'

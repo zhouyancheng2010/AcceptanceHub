@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/health
 | 8 | **submit（四字段齐全）** | PASS 200 |
 | 9 | 审计中无 health 记录（探活不污染） | PASS 0 条 |
 | 10 | 审计链全链复算 | PASS events=125 |
-| 11 | 运维自检 `/ops/health` | PASS 200 |
+| 11 | 运维自检 `/api/v1/api/v1/ops/health` | PASS 200 |
 
 ## 四、过程中确认的三个"必须知道"的接口约定
 
