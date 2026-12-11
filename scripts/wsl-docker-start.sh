@@ -4,9 +4,15 @@
 #   （"the following directives are specified both as a flag and in the configuration file: hosts"）
 set -e
 
-echo "=== 1) 清理冲突配置 ==="
-sudo -n rm -f /etc/docker/daemon.json
-echo "removed /etc/docker/daemon.json"
+echo "=== 1) 写入镜像加速（只写 registry-mirrors，绝不写 hosts）==="
+# 注意：daemon.json 里写 hosts 会与 service/dockerd 的 -H 参数冲突导致起不来（已实测）
+sudo -n mkdir -p /etc/docker
+sudo -n sh -c 'cat > /etc/docker/daemon.json <<EOF
+{
+  "registry-mirrors": ["https://docker.m.daocloud.io", "https://dockerproxy.com"]
+}
+EOF'
+sudo -n cat /etc/docker/daemon.json
 
 echo "=== 2) 停掉可能存在的实例 ==="
 sudo -n service docker stop >/dev/null 2>&1 || true

@@ -29,32 +29,6 @@ ARG DEBIAN_IMAGE=debian:bookworm-slim
 # -----------------------------------------------------------------------------
 # stage 1a：前端（Vite）—— 注入 BUILD_ID 与 /api/v1 基地址
 # -----------------------------------------------------------------------------
-FROM ${NODE_IMAGE} AS web-build
-WORKDIR /src/web
-
-ARG BUILD_ID=dev-local
-ENV VITE_BUILD_ID=${BUILD_ID} \
-    VITE_API_BASE=/api/v1 \
-    CI=true
-
-COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
-
-COPY web/ ./
-# 产物里必须真的带上 BUILD_ID，否则前后端无法比对（DEP-B42）
-RUN npm run build \
- && test -f dist/index.html \
- && grep -rF "${BUILD_ID}" dist/assets/index-*.js >/dev/null
-
-# -----------------------------------------------------------------------------
-# stage 1b：预构建前端（离线兜底）—— 宿主已用同一 BUILD_ID 构建好的 dist/
-# -----------------------------------------------------------------------------
-FROM ${DEBIAN_IMAGE} AS web-prebuilt
-COPY dist/ /web/
-
-# -----------------------------------------------------------------------------
-# stage 2：后端（C++ / g++ / cmake，产出 glibc ELF）
-# -----------------------------------------------------------------------------
 FROM ${DEBIAN_IMAGE} AS backend
 ARG BUILD_ID=dev-local
 
@@ -117,11 +91,41 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 
 # 标准路径：前端由 stage1a 构建
+
+FROM ${DEBIAN_IMAGE} AS web-prebuilt
+COPY dist/ /web/
+
+# -----------------------------------------------------------------------------
+# stage 2：后端（C++ / g++ / cmake，产出 glibc ELF）
+# -----------------------------------------------------------------------------
+
+FROM runtime AS final-prebuilt
+COPY --from=web-prebuilt /web/ /app/web/
+RUN test -f /app/web/index.html
+
+FROM ${NODE_IMAGE} AS web-build
+WORKDIR /src/web
+
+ARG BUILD_ID=dev-local
+ENV VITE_BUILD_ID=${BUILD_ID} \
+    VITE_API_BASE=/api/v1 \
+    CI=true
+
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY web/ ./
+# 产物里必须真的带上 BUILD_ID，否则前后端无法比对（DEP-B42）
+RUN npm run build \
+ && test -f dist/index.html \
+ && grep -rF "${BUILD_ID}" dist/assets/index-*.js >/dev/null
+
+# -----------------------------------------------------------------------------
+# stage 1b：预构建前端（离线兜底）—— 宿主已用同一 BUILD_ID 构建好的 dist/
+# -----------------------------------------------------------------------------
+
 FROM runtime AS final-built
 COPY --from=web-build /src/web/dist/ /app/web/
 RUN test -f /app/web/index.html
 
 # 离线路径：前端用宿主构建好的 dist/
-FROM runtime AS final-prebuilt
-COPY --from=web-prebuilt /web/ /app/web/
-RUN test -f /app/web/index.html
