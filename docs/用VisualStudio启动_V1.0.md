@@ -110,3 +110,45 @@ npm run start
 全量构建       .\scripts\build-all.ps1   （前后端同一 BUILD_ID）
 停服务         .\scripts\dev-stop.ps1
 ```
+
+---
+
+## 七、VS 里的「一键启动」（已配好）
+
+VS 没有 PyCharm 那种「Run 一个配置就跑起整个技术栈」的复合运行，
+但用 **任务（tasks.vs.json）** 可以做到几乎一样：**视图 → 其他窗口 → 任务运行程序**，
+右键任务 → 运行。
+
+已提供 6 个任务（`tasks.vs.json`，仓库根）：
+
+| 任务 | 等价命令 | 用途 |
+|---|---|---|
+| **一键启动前后端** | `scripts/start-all.ps1` | 构建检查 + 起后端 + 起前端 + 开浏览器 |
+| 构建全部（前后端同一 BUILD_ID） | `scripts/build-all.ps1` | 出交付物前必跑 |
+| 只构建后端 | `scripts/build-server.ps1` | 日常 C++ 编译 |
+| 停止服务 | `scripts/dev-stop.ps1` | 释放 18124 / 5173 |
+| 跑全量回归 | `scripts/regress-all.ps1` | 回归（构建+端到端+审计+冒烟） |
+| 前端 dev（在 web 目录） | `npm run start` | 只调前端时用 |
+
+调试配置在 `launch.vs.json`（仓库根）：
+
+| 配置 | 说明 |
+|---|---|
+| 后端：调试（含参数与工作目录） | 自动带 `--db/--host/--port`，工作目录=仓库根，注入 `AH_INVITE` |
+| 后端：只打印构建信息 | `--build-info`，快速确认 BUILD_ID |
+
+> 为什么 VS 不能像 PyCharm 那样"一键跑全栈"：VS 的启动项是**单进程调试目标**，
+> 而本项目是「C++ 服务进程 + 前端 dev server」两个进程。
+> 想一键，只能靠任务/脚本去拉起（上面就是这么做的）。
+
+## 八、VS 能编译前端吗？
+
+**能，但不推荐当主力。**
+
+- 前提：安装 VS Installer 里的 **「Node.js 开发」工作负载**（含 Node/npm 支持）。
+- 装好后，VS 的**任务运行程序（Task Runner Explorer）**能识别 `web/package.json` 的 scripts，
+  可以双击 `build` / `start` 执行，也能看输出。
+- 局限：没有 Volar（Vue 单文件组件的类型/模板提示）、没有 ESLint 实时提示、
+  没有 Vite HMR 的调试集成；前端体验明显不如 VS Code。
+
+**建议**：前端仍在 VS Code 或终端里做；VS 只负责 C++。

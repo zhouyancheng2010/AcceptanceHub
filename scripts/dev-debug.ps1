@@ -49,9 +49,25 @@ if (-not (Wait-Http "http://127.0.0.1:$webPort/" 60)) {
 Write-Host "[debug] Vite 就绪 http://127.0.0.1:$webPort" -ForegroundColor Green
 
 # ---- 2) Chrome with 9222 ----
+function Test-Cdp {
+  try {
+    $v = Invoke-WebRequest "http://127.0.0.1:$dbgPort/json/version" -UseBasicParsing -TimeoutSec 2
+    return ($v.StatusCode -eq 200)
+  } catch { return $false }
+}
+
 if (Test-Port $dbgPort) {
-  Write-Host "[debug] 9222 已在监听，直接附加" -ForegroundColor Cyan
-  exit 0
+  if (Test-Cdp) {
+    Write-Host "[debug] 9222 已在监听且 CDP 可用，直接附加" -ForegroundColor Cyan
+    exit 0
+  }
+  # 端口被占但 CDP 不通：多半是残留 Chrome（复用了旧 profile，没开调试端口）
+  Write-Host "[debug] 9222 被占用但 CDP 不通，清理残留实例" -ForegroundColor Yellow
+  Get-NetTCPConnection -LocalPort $dbgPort -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+    $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+    if ($proc) { Write-Host "        结束 PID $($proc.Id) ($($proc.ProcessName))" -ForegroundColor DarkGray; Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+  }
+  Start-Sleep -Seconds 2
 }
 
 $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
@@ -71,16 +87,35 @@ Start-Process -FilePath $chrome -ArgumentList @(
 ) | Out-Null
 
 # ---- 3) 等 9222 就绪 ----
-$deadline = (Get-Date).AddSeconds(25)
-while ((Get-Date) -lt $deadline) {
-  try {
-    $v = Invoke-WebRequest "http://127.0.0.1:$dbgPort/json/version" -UseBasicParsing -TimeoutSec 2
-    if ($v.StatusCode -eq 200) {
-      Write-Host "[debug] 9222 就绪，可以附加" -ForegroundColor Green
-      exit 0
-    }
-  } catch { }
-  Start-Sleep -Milliseconds 500
+function Wait-Cdp([int]$seconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $deadline) {
+    if (Test-Cdp) { return $true }
+    Start-Sleep -Milliseconds 500
+  }
+  return $false
 }
-Write-Host "[debug] 9222 未就绪（可能被安全软件拦截）" -ForegroundColor Red
+
+if (Wait-Cdp 20) {
+  Write-Host "[debug] 9222 就绪，可以附加" -ForegroundColor Green
+  exit 0
+}
+
+# 重试一次：清掉刚起的实例，重新用全新 profile 启动
+Write-Host "[debug] 首次启动未就绪，清理后重试一次" -ForegroundColor Yellow
+Get-NetTCPConnection -LocalPort $dbgPort -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue
+}
+Start-Sleep -Seconds 2
+$profile = Join-Path $env:LOCALAPPDATA ("accepthub-chrome-debug-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+New-Item -ItemType Directory -Force -Path $profile | Out-Null
+Start-Process -FilePath $browser -ArgumentList @(
+  "--remote-debugging-port=$dbgPort", "--user-data-dir=$profile",
+  '--no-first-run', '--no-default-browser-check', "http://127.0.0.1:$webPort/"
+) | Out-Null
+if (Wait-Cdp 25) {
+  Write-Host "[debug] 9222 就绪（重试成功）" -ForegroundColor Green
+  exit 0
+}
+Write-Host "[debug] 9222 仍未就绪（可能被安全软件拦截）" -ForegroundColor Red
 exit 1

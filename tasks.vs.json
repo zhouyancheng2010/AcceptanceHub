@@ -1,0 +1,47 @@
+{
+  "version": "0.2.1",
+  "tasks": [
+    {
+      "taskName": "一键启动前后端",
+      "type": "default",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceRoot}/scripts/start-all.ps1"],
+      "problemMatcher": []
+    },
+    {
+      "taskName": "构建全部（前后端同一 BUILD_ID）",
+      "type": "default",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceRoot}/scripts/build-all.ps1"],
+      "problemMatcher": []
+    },
+    {
+      "taskName": "只构建后端",
+      "type": "default",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceRoot}/scripts/build-server.ps1"],
+      "problemMatcher": []
+    },
+    {
+      "taskName": "停止服务",
+      "type": "default",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceRoot}/scripts/dev-stop.ps1"],
+      "problemMatcher": []
+    },
+    {
+      "taskName": "跑全量回归",
+      "type": "default",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceRoot}/scripts/regress-all.ps1"],
+      "problemMatcher": []
+    },
+    {
+      "taskName": "前端 dev（在 web 目录）",
+      "type": "default",
+      "command": "cmd",
+      "args": ["/c", "cd /d ${workspaceRoot}\\web && npm run start"],
+      "problemMatcher": []
+    }
+  ]
+}

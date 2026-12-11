@@ -1,0 +1,56 @@
+{
+  "// 说明": "团队共享的 VS Code 配置：C++ 后端 + Vue 前端 + 本项目脚本。个人偏好请放 settings.local 或用户设置。",
+
+  "// ---------- 文件与编码 ----------": "",
+  "files.encoding": "utf8",
+  "files.eol": "\\r\\n",
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+  "files.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/__pycache__": true,
+    "**/.vs": true
+  },
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/artifacts": true,
+    "**/server/build": true,
+    "**/server/third_party": true
+  },
+
+  "// ---------- C++ / CMake ----------": "",
+  "cmake.sourceDirectory": "${workspaceFolder}/server",
+  "cmake.buildDirectory": "${workspaceFolder}/server/build",
+  "cmake.generator": "Ninja",
+  "cmake.configureOnOpen": true,
+  "cmake.configureSettings": {
+    "CMAKE_BUILD_TYPE": "Release"
+  },
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+  "C_Cpp.default.cppStandard": "c++17",
+  "C_Cpp.intelliSenseEngine": "default",
+
+  "// ---------- 前端（Vue） ----------": "",
+  "eslint.validate": ["javascript", "vue"],
+  "prettier.singleQuote": true,
+  "prettier.semi": false,
+  "prettier.printWidth": 110,
+  "[vue]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
+  "[javascript]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
+
+  "// ---------- 终端 ----------": "",
+  "terminal.integrated.defaultProfile.windows": "PowerShell",
+  "terminal.integrated.cwd": "${workspaceFolder}",
+
+  "// ---------- 编辑体验 ----------": "",
+  "editor.formatOnSave": false,
+  "editor.rulers": [110],
+  "explorer.fileNesting.enabled": true,
+  "explorer.fileNesting.patterns": {
+    "package.json": "package-lock.json,.eslintrc*,vite.config.js",
+    "CMakeLists.txt": "CMakePresets.json",
+    "*.cpp": "${capture}.h"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "version": "0.2.1",
+  "configurations": [
+    {
+      "type": "default",
+      "project": "server/CMakeLists.txt",
+      "projectTarget": "accepthub-server.exe",
+      "name": "后端：调试（含参数与工作目录）",
+      "args": [
+        "--db", "artifacts/dev/accepthub.db",
+        "--host", "127.0.0.1",
+        "--port", "18124"
+      ],
+      "currentDir": "${workspaceRoot}",
+      "env": {
+        "AH_INVITE": "AH-DEV-INVITE",
+        "AH_ALLOW_ENV_INVITE": "1"
+      }
+    },
+    {
+      "type": "default",
+      "project": "server/CMakeLists.txt",
+      "projectTarget": "accepthub-server.exe",
+      "name": "后端：只打印构建信息（不启动服务）",
+      "args": ["--build-info"],
+      "currentDir": "${workspaceRoot}"
+    }
+  ]
+}

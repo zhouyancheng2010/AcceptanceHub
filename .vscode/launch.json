@@ -2,7 +2,26 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "一键启动前后端",
+      "name": "后端：C++ 调试（MSVC）",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/server/build/accepthub-server.exe",
+      "args": [
+        "--db", "artifacts/dev/accepthub.db",
+        "--host", "127.0.0.1",
+        "--port", "18124"
+      ],
+      "cwd": "${workspaceFolder}",
+      "environment": [
+        { "name": "AH_INVITE", "value": "AH-DEV-INVITE" },
+        { "name": "AH_ALLOW_ENV_INVITE", "value": "1" }
+      ],
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "preLaunchTask": "dev: 构建后端"
+    },
+    {
+      "name": "前端：Chrome 附加 9222",
       "type": "chrome",
       "request": "attach",
       "port": 9222,
@@ -10,7 +29,24 @@
       "sourceMapPathOverrides": {
         "/src/*": "${workspaceFolder}/web/src/*"
       },
-      "preLaunchTask": "启动前后端"
+      "preLaunchTask": "dev: 起前端与浏览器"
+    },
+    {
+      "name": "只启动前后端（不挂调试器）",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/scripts/start-all.ps1"],
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ],
+  "compounds": [
+    {
+      "name": "全栈：一键调试（推荐）",
+      "configurations": ["后端：C++ 调试（MSVC）", "前端：Chrome 附加 9222"],
+      "stopAll": true,
+      "presentation": { "group": "0-全栈", "order": 1 }
     }
   ]
 }
