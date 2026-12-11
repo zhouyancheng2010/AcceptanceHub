@@ -269,12 +269,38 @@ if (-not $SkipVerify) {
     foreach ($rel in @('accepthub-server.exe', '启动.cmd', 'db\001_core.sql', 'web\index.html')) {
       if (-not (Test-Path -LiteralPath (Join-Path $verifyDir $rel))) { throw "MSI 安装后缺少 $rel" }
     }
-    Write-PackOk "安装自检通过（$verifyDir）"
+    # 记录安装后清单（WB4-F08：卸载自检必须做清单级比对，而不是只看一个 exe）
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $before = @(Get-ChildItem -LiteralPath $verifyDir -Recurse -File -ErrorAction SilentlyContinue |
+      ForEach-Object { $_.FullName.Substring($verifyDir.Length).TrimStart($sep) })
+    Write-PackOk "安装自检通过（$verifyDir，$($before.Count) 个文件）"
 
-    $u = Start-Process -FilePath 'msiexec.exe' -Wait -PassThru -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart')
-    if ($u.ExitCode -ne 0) { throw "msiexec /x 退出码 $($u.ExitCode)" }
-    if (Test-Path -LiteralPath (Join-Path $verifyDir 'accepthub-server.exe')) { throw 'MSI 卸载后程序文件仍在' }
-    Write-PackOk '卸载自检通过'
+    # 卸载：1605=已卸载、3010=需重启，都算成功；其余重试 3 次
+    $uninstallOk = $false
+    $lastExit = $null
+    for ($try = 1; $try -le 3; $try++) {
+      $u = Start-Process -FilePath 'msiexec.exe' -Wait -PassThru -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart')
+      $lastExit = $u.ExitCode
+      if ($u.ExitCode -in 0, 1605, 3010) { $uninstallOk = $true; break }
+      Start-Sleep -Seconds 3
+    }
+    if (-not $uninstallOk) { throw "msiexec /x 连续 3 次失败，最后一次退出码 $lastExit" }
+
+    # 清单级比对：卸载后不得残留任何程序文件（data 目录属用户数据，允许保留）
+    $after = @(Get-ChildItem -LiteralPath $verifyDir -Recurse -File -ErrorAction SilentlyContinue |
+      ForEach-Object { $_.FullName.Substring($verifyDir.Length).TrimStart($sep) })
+    $leftProgram = @($after | Where-Object { $_ -ne 'data' -and -not $_.StartsWith('data' + $sep) })
+    if ($leftProgram.Count -gt 0) {
+      $sample = ($leftProgram | Select-Object -First 10) -join '; '
+      throw "MSI 卸载后仍残留 $($leftProgram.Count) 个程序文件（示例：$sample）"
+    }
+    Write-PackOk "卸载自检通过（安装 $($before.Count) 个 → 卸载后程序文件 0，仅保留 data）"
+
+    # 卸载后目录应可删除（验证没有句柄占用）
+    if (Test-Path -LiteralPath $verifyDir) {
+      Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction Stop
+    }
+    Write-PackOk '卸载后目录可删除（无句柄占用）'
   } catch {
     Write-PackFail "MSI 安装/卸载自检失败：$($_.Exception.Message)"
     Write-Host "  MSI 已产出，但安装体验未通过自动验证。" -ForegroundColor Yellow

@@ -34,7 +34,12 @@ if (Test-Path 'artifacts/build/build.json') {
   Copy-Item 'artifacts/build/build.json' (Join-Path $OutDir 'build.json') -Force
 }
 
-if (Test-Path '.dockerignore') { Copy-Item '.dockerignore' (Join-Path $OutDir '.dockerignore') -Force }
+# 上下文已由复制逻辑过滤；不再拷贝根 .dockerignore（它会排除 dist/，而 dist/ 正是要打进镜像的前端产物）
+$ctxIgnore = @(
+  '**/*.obj', '**/*.ilk', '**/*.pdb', '**/*.old',
+  '**/build/', '**/build2/', '**/.git/', '**/__pycache__/'
+)
+Set-Content -Path (Join-Path $OutDir '.dockerignore') -Value $ctxIgnore -Encoding utf8
 $files = (Get-ChildItem $OutDir -Recurse -File | Measure-Object).Count
 $size = [math]::Round(((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "上下文已准备：$OutDir （$files 个文件，$size MB）" -ForegroundColor Green

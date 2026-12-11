@@ -15,7 +15,9 @@
 param(
   [string]$Version = '',
   [string[]]$Only = @(),
+  [switch]$SkipVcsCheck,
   [switch]$SkipDocker,
+  [switch]$SkipOffline,
   [switch]$SkipPortable,
   [switch]$SkipNsis,
   [switch]$SkipMsi,
@@ -39,8 +41,24 @@ Write-Host "   前端 dist: $($ctx.WebDist)"
 Write-Host "   输出目录: artifacts/dist/"
 Write-Host "=============================================================" -ForegroundColor Cyan
 
+# ---- 标准 §14：打包前必须有干净的仓库与可追溯的提交 ----
+if (-not $SkipVcsCheck) {
+  Write-PackStep '版本控制基线（标准 §14）'
+  $py = (Get-Command python -ErrorAction SilentlyContinue)
+  if ($py) {
+    & python scripts/check-vcs-baseline.py
+    if ($LASTEXITCODE -ne 0) {
+      Write-PackFail '工作区不干净或不可追溯：请先提交并打 release tag（或加 -SkipVcsCheck）'
+      exit 5
+    }
+    Write-PackOk 'VCS 基线通过'
+  } else {
+    Write-PackWarn '未找到 python，跳过 VCS 基线检查'
+  }
+}
+
 $steps = @(
-  [pscustomobject]@{ Key = 'offline'; Name = '离线交付包 offline.zip'; Script = 'pack-offline.ps1'; Suffix = 'offline.zip' },
+  [pscustomobject]@{ Key = 'offline'; Name = '离线交付包 offline.zip'; Script = 'pack-offline.ps1'; Suffix = 'offline.zip'; Skip = [bool]$SkipOffline },
   [pscustomobject]@{ Key = 'docker'; Name = 'Docker 镜像 + tar.gz'; Script = 'pack-docker.ps1'; Suffix = 'docker.tar.gz'; Skip = [bool]$SkipDocker }
   [pscustomobject]@{ Key = 'portable'; Name = '便携版 zip'; Script = 'pack-portable.ps1'; Suffix = 'portable.zip'; Skip = [bool]$SkipPortable }
   [pscustomobject]@{ Key = 'nsis'; Name = 'NSIS 安装器 setup.exe'; Script = 'pack-nsis.ps1'; Suffix = 'setup.exe'; Skip = [bool]$SkipNsis }

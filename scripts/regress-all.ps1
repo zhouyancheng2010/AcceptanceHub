@@ -108,6 +108,13 @@ Step 'e2e-d2（21 条：项目/候选/成员授权）' {
 }
 
 # ---------- 5 审计链 ----------
+Step '版本控制基线（标准 §14）' {
+  # 交付要求：仓库已建、工作区干净、build_id 可追到提交
+  & $py 'scripts/check-vcs-baseline.py' --allow-dirty
+  # 开发期允许脏工作区（只警告），但门禁本身必须能跑通
+  if ($LASTEXITCODE -ne 0) { throw 'VCS 基线异常（见输出）' }
+}
+
 Step 'verify-audit（全链复算）' {
   & $py 'scripts/verify-audit.py' --db $db
   if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }

@@ -65,3 +65,12 @@ docs/企业项目验收工作簿_模版_V1.0.0.xlsx
 - 门禁：`python scripts/check-relative-paths.py` 必须 PASSED；失败即阻断提交与交付。
 - 例外仅限“历史记录类文档”（测试报告、安装记录），须在 `docs/path-allowlist.txt` 按
   `文件相对路径|片段` 登记，禁止用于可执行代码。
+
+## 硬禁止（2026-12-11 追加：版本控制，标准 §14）
+
+- **项目初始化第一步必须 `git init`**，并立刻提交一份基线；没有本地仓库不得开始写业务代码。
+- **每个可验证的修改都要提交一次**；禁止把多天工作压成一次提交，也禁止"没提交就打包交付"。
+- **每次交付必须打 tag**：`release-<BUILD_ID>`，且 tag 指向构建所用提交。
+- **禁止提交**：密钥/令牌、`*.db`、`node_modules/`、构建产物（`server/build/`、`web/dist/`）。
+- 门禁：`python scripts/check-vcs-baseline.py` 必须 PASSED；`pack-all.ps1` 在脏工作区直接拒绝出包。
+- 回退要求：任意 `release-*` tag 可 checkout 并重新构建启动（health 200）。
