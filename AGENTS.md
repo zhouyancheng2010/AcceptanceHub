@@ -74,3 +74,13 @@ docs/企业项目验收工作簿_模版_V1.0.0.xlsx
 - **禁止提交**：密钥/令牌、`*.db`、`node_modules/`、构建产物（`server/build/`、`web/dist/`）。
 - 门禁：`python scripts/check-vcs-baseline.py` 必须 PASSED；`pack-all.ps1` 在脏工作区直接拒绝出包。
 - 回退要求：任意 `release-*` tag 可 checkout 并重新构建启动（health 200）。
+
+## 硬禁止（2026-12-11 追加：证据先行，标准 §15）
+
+- **没有证据不许改代码**：改之前先用 `python scripts/probe.py` 复现并留下 JSONL 记录，
+  写一份修复单（`scripts/fix-record.py --template FIX-xxx > artifacts/fixes/FIX-xxx.json`）。
+- **禁止臆测用词**：结论里不得出现「可能/看起来/应该/估计」；只能写证据里的实际字段。
+- **未验证必须标注**：只有代码阅读没有实跑的，标 `未验证`；环境不具备的标 `无法验证`。
+- **复验必须对照**：改完用同一条探针命令再跑一次，与改前记录并列。
+- 门禁：`python scripts/fix-record.py --check artifacts/fixes/*.json` 与
+  `python scripts/check-evidence.py --findings <报告>` 必须 PASSED。
