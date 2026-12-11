@@ -40,7 +40,8 @@ Write-Host "   输出目录: artifacts/dist/"
 Write-Host "=============================================================" -ForegroundColor Cyan
 
 $steps = @(
-  [pscustomobject]@{ Key = 'docker'; Name = 'Docker 镜像 + tar.gz'; Script = 'pack-docker.ps1'; Suffix = 'docker-image.tar.gz'; Skip = [bool]$SkipDocker }
+  [pscustomobject]@{ Key = 'offline'; Name = '离线交付包 offline.zip'; Script = 'pack-offline.ps1'; Suffix = 'offline.zip' },
+  [pscustomobject]@{ Key = 'docker'; Name = 'Docker 镜像 + tar.gz'; Script = 'pack-docker.ps1'; Suffix = 'docker.tar.gz'; Skip = [bool]$SkipDocker }
   [pscustomobject]@{ Key = 'portable'; Name = '便携版 zip'; Script = 'pack-portable.ps1'; Suffix = 'portable.zip'; Skip = [bool]$SkipPortable }
   [pscustomobject]@{ Key = 'nsis'; Name = 'NSIS 安装器 setup.exe'; Script = 'pack-nsis.ps1'; Suffix = 'setup.exe'; Skip = [bool]$SkipNsis }
   [pscustomobject]@{ Key = 'msi'; Name = 'MSI 安装包'; Script = 'pack-msi.ps1'; Suffix = 'setup.msi'; Skip = [bool]$SkipMsi }
@@ -115,6 +116,7 @@ foreach ($r in $results) {
 }
 Write-Host ""
 Write-Host "  产物目录 : artifacts/dist/"
+& powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gen-sha256sums.ps1 | Out-Null
 Write-Host "  校验文件 : artifacts/dist/SHA256SUMS.txt（$(@($sumsRows).Count) 个文件）"
 Write-Host "  打包耗时 : $([int]((Get-Date) - $started).TotalSeconds)s"
 

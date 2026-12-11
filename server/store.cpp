@@ -3233,14 +3233,10 @@ Actor actor_from(const std::string& user_id, const std::string& role,
         if (p) alive.emplace_back(reinterpret_cast<const char*>(p));
       }
       sqlite3_finalize(st);
-      // 交集：token 声明 ∩ 当前有效成员；两者都为空则无权限
-      std::vector<std::string> kept;
-      for (const auto& pid : a.projects) {
-        for (const auto& k : alive) {
-          if (pid == k) { kept.push_back(pid); break; }
-        }
-      }
-      a.projects.swap(kept);
+      // 以「当前有效成员」为准（不再与令牌快照取交集）：
+      // 令牌里的项目列表是登录时的快照，新建项目后旧令牌会看不到自己的新项目（BB4-F02）。
+      // 安全性由「实时成员关系」保证：被移除的成员下一次请求就会掉出 alive。
+      a.projects = alive;
     }
   }
   // 第三层（多租户）：项目可见性 = 该项目属于当前租户范围。

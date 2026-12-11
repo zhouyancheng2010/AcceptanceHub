@@ -34,6 +34,7 @@ if (Test-Path 'artifacts/build/build.json') {
   Copy-Item 'artifacts/build/build.json' (Join-Path $OutDir 'build.json') -Force
 }
 
+if (Test-Path '.dockerignore') { Copy-Item '.dockerignore' (Join-Path $OutDir '.dockerignore') -Force }
 $files = (Get-ChildItem $OutDir -Recurse -File | Measure-Object).Count
 $size = [math]::Round(((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "上下文已准备：$OutDir （$files 个文件，$size MB）" -ForegroundColor Green

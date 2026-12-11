@@ -8,6 +8,11 @@ set -euo pipefail
 
 log() { printf '[entrypoint] %s\n' "$*"; }
 
+# 若调用方带了参数（docker run IMAGE sh -c "..."），执行它而不是启动服务（BB4-F01）
+if [ "$#" -gt 0 ]; then
+    exec "$@"
+fi
+
 : "${AH_DB_DIR:=/app/db}"
 export AH_DB_DIR
 

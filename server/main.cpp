@@ -1192,9 +1192,13 @@ int main(int argc, char** argv) {
     const long long limit = rate_limit_per_min();
     if (limit > 0 && req.path != "/api/v1/health" && req.path != "/api/v1/ops/health") {
       const AuthContext ctx = auth::authenticate(req);
-      // 匿名按 IP 计数：同 NAT 后多人会共享一个桶，给 4 倍额度避免互相拖累（WB2-07）
+      // 匿名按 IP 计数：同 NAT 后多人会共享一个桶，给 4 倍额度避免互相拖累（WB2-07）。
+      // 但认证类接口（登录/注册/改密）不享受放宽，且未认证也按基础额度限流（BB4-F03）：
+      // 否则攻击者可以无限次尝试口令。
+      const bool is_auth_path = req.path.rfind("/api/v1/auth/", 0) == 0;
       const std::string key = ctx.ok ? ("u:" + ctx.user_id) : ("ip:" + req.remote_addr);
-      const long long eff_limit = ctx.ok ? limit : (limit * 4);
+      const long long eff_limit = (ctx.ok && !is_auth_path) ? limit
+                                                           : (is_auth_path ? limit : (limit * 4));
       const int wait = rate_limit_hit(key, eff_limit);
       if (wait > 0) {
         res.status = 429;

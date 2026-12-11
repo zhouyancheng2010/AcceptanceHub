@@ -570,6 +570,23 @@ void handle_verify(const httplib::Request& req, httplib::Response& res) {
     }
     data.set("problems", problems);
     data.set("problems_total", Json::number(static_cast<double>(problem_count)));
+    // 顶层 ok 必须跟随链状态（BB4-F04）：否则只检查顶层 ok 的客户端会把「链断」当成通过
+    if (!ok) {
+      // 用本文件的 Json 风格（make_array/push）
+      Json fixes = Json::make_array();
+      fixes.push(Json::text("按 broken_at 定位第一条不匹配的记录"));
+      fixes.push(Json::text("若确认被篡改，按备份恢复并保留现场"));
+      fixes.push(Json::text("运行 python scripts/verify-audit.py 交叉验证"));
+      Json body = Json::make_object();
+      body.set("ok", Json::boolean(false));
+      body.set("error", Json::text("审计链断裂"));
+      body.set("code", Json::text("ACC-409-003"));
+      body.set("fixes", fixes);
+      body.set("data", data);
+      res.status = 409;
+      res.set_content(body.dump(), "application/json; charset=utf-8");
+      return;
+    }
     send_ok(res, data);
   } catch (const std::exception& e) {
     send_error(res, 500, std::string("审计链复核失败：") + e.what(), "ACC-500-001",

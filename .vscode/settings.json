@@ -24,10 +24,15 @@
   "cmake.sourceDirectory": "${workspaceFolder}/server",
   "cmake.buildDirectory": "${workspaceFolder}/server/build",
   "cmake.generator": "Ninja",
-  "cmake.configureOnOpen": true,
+  "cmake.configureOnOpen": false,
   "cmake.configureSettings": {
-    "CMAKE_BUILD_TYPE": "Release"
+    "CMAKE_BUILD_TYPE": "Release",
+    "AH_BUILD_ID": "dev-local"
   },
+  "cmake.exportCompileCommandsFile": true,
+  "cmake.buildBeforeRun": true,
+  "cmake.showOptionsSettings": false,
+  "cmake.options.statusBarVisibility": "visible",
   "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
   "C_Cpp.default.cppStandard": "c++17",
   "C_Cpp.intelliSenseEngine": "default",
