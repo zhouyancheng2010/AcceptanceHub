@@ -79,5 +79,6 @@ L += [
     "- 容器镜像在 registry/apt 不可达时用离线派生构建（同一源码、同一 BUILD_ID）",
     "",
 ]
-(DIST / "打包报告.md").write_text("\n".join(L), encoding="utf-8")
+# 显式 LF + 无 BOM：Windows 的 write_text 默认写 CRLF，会让 Linux 侧工具看到 ^M（BB7-O-02）
+(DIST / "打包报告.md").write_bytes(("\n".join(L) + "\n").encode("utf-8"))
 print(f"打包报告.md 已生成（{len(rows)} 件，签名状态 {len(signed)} 项，无绝对路径）")
