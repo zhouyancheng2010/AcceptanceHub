@@ -13,8 +13,17 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# 只登记当前构建的产物：dist 里若残留旧 BUILD_ID 的文件，会让人误以为清单漏项/多项
+$bid = $null
+if (Test-Path 'artifacts/build/build.json') {
+  $bid = (Get-Content 'artifacts/build/build.json' -Raw -Encoding UTF8 | ConvertFrom-Json).build_id
+}
 $files = @(Get-ChildItem $Dist -File |
-  Where-Object { $_.Name -like 'AcceptanceHub-*' -and $_.Extension -in @('.zip', '.exe', '.msi', '.gz') } |
+  Where-Object {
+    $_.Name -like 'AcceptanceHub-*' -and
+    $_.Extension -in @('.zip', '.exe', '.msi', '.gz') -and
+    ($null -eq $bid -or $_.Name -like "*$bid*")
+  } |
   Sort-Object Name)
 
 if ($files.Count -eq 0) { throw "在 $Dist 下没有找到任何 AcceptanceHub-* 产物" }

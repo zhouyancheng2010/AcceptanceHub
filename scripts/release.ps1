@@ -22,6 +22,7 @@
 param(
   [switch]$SkipDocker,
   [switch]$SkipSign,
+  [switch]$SkipBuild,
   [switch]$AllowDirty
 )
 
@@ -42,10 +43,26 @@ if ($dirty.Count -gt 0 -and -not $AllowDirty) {
 }
 Write-Host "  仓库状态可接受（$($dirty.Count) 个未提交变更）" -ForegroundColor Green
 
+# ---- 0.5 清空产物目录（避免旧 BUILD_ID 的残留混进清单）----
+Step '0.5/8 清空 artifacts/dist'
+if (Test-Path 'artifacts/dist') {
+  $old = @(Get-ChildItem 'artifacts/dist' -File)
+  if ($old.Count -gt 0) {
+    Write-Host "  删除 $($old.Count) 个旧文件（历史版本可在 git tag 对应提交重建）" -ForegroundColor DarkGray
+    $old | Remove-Item -Force
+  }
+}
+New-Item -ItemType Directory -Force -Path 'artifacts/dist' | Out-Null
+
 # ---- 1 构建 ----
-Step '1/8 构建前后端（同一 BUILD_ID）'
-& powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-all.ps1
-if ($LASTEXITCODE -ne 0) { Fail 'build-all 失败' }
+if ($SkipBuild) {
+  Step '1/8 复用当前构建（-SkipBuild）'
+  if (-not (Test-Path 'artifacts/build/build.json')) { Fail '缺少 build.json，不能 -SkipBuild' }
+} else {
+  Step '1/8 构建前后端（同一 BUILD_ID）'
+  & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-all.ps1
+  if ($LASTEXITCODE -ne 0) { Fail 'build-all 失败' }
+}
 $bid = (Get-Content artifacts/build/build.json -Raw -Encoding UTF8 | ConvertFrom-Json).build_id
 Write-Host "  BUILD_ID = $bid" -ForegroundColor Green
 
