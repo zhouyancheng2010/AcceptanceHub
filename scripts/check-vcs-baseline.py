@@ -89,14 +89,16 @@ def main() -> int:
         except Exception:
             bid = ""
         if bid:
-            rc, head, _ = sh(["git", "rev-parse", "--short", "HEAD"])
-            prefix_ok = bool(head) and bid.startswith(head)
-            detail = f"build_id={bid} HEAD={head}"
-            if not prefix_ok:
-                # 不一定是错：构建后又有新提交时 build_id 会落后
-                rc2, _, _ = sh(["git", "merge-base", "--is-ancestor", head, "HEAD"])
-                detail += "（build_id 落后于 HEAD，建议重新 build-all）"
-            check("14.3 build_id 可追到提交", prefix_ok, detail, warn_only=not prefix_ok)
+            # build_id 形如 <git 短哈希>-<时间戳>；必须能对应到一个真实提交，且该提交是 HEAD 的祖先
+            short = bid.split("-")[0]
+            rc, full, _ = sh(["git", "rev-parse", "--verify", short + "^{commit}"])
+            if rc != 0 or not full:
+                check("14.3 build_id 可追到提交", False,
+                      f"build_id={bid} 的前缀 {short} 不对应任何提交（疑似捏造）")
+            else:
+                rc2, _, _ = sh(["git", "merge-base", "--is-ancestor", full, "HEAD"])
+                check("14.3 build_id 可追到提交", rc2 == 0,
+                      f"build_id={bid} → commit {short}，是 HEAD 的祖先: {rc2 == 0}")
 
             rc, tags, _ = sh(["git", "tag", "--list", f"release-{bid}"])
             check(f"14.3 已打 release tag", bool(tags.strip()), tags.strip() or f"缺 tag: release-{bid}",

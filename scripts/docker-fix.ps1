@@ -25,7 +25,21 @@ $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-Write-Host "== 1/3 在 WSL($Distro) 里启动 dockerd（unix + tcp:$TcpPort）==" -ForegroundColor Cyan
+Write-Host "== 0/3 先试 Docker Desktop 的引擎（desktop-linux）==" -ForegroundColor Cyan
+$desktopOk = $false
+try {
+  & docker context use desktop-linux 2>$null | Out-Null
+  $v = (& docker version --format '{{.Server.Version}}' 2>$null)
+  if ($LASTEXITCODE -eq 0 -and $v) { $desktopOk = $true; Write-Host "  [可用] desktop-linux server=$v（无需 WSL 兜底）" -ForegroundColor Green }
+} catch { }
+if ($desktopOk) {
+  & docker images --format '  image: {{.Repository}}:{{.Tag}} {{.Size}}' 2>&1 | Select-Object -First 5
+  Write-Host "`nDOCKER READY ✓（使用 Docker Desktop 引擎）" -ForegroundColor Green
+  return
+}
+Write-Host "  [不可用] 回退到 WSL 里的 dockerd" -ForegroundColor Yellow
+
+Write-Host "`n== 1/3 在 WSL($Distro) 里启动 dockerd（unix + tcp:$TcpPort）==" -ForegroundColor Cyan
 
 $wslPath = "/mnt/" + ((Get-Location).Drive.Name.ToLower()) + "/" + ((Get-Location).Path.Substring(3) -replace '\\', '/') + "/scripts/wsl-docker-start.sh"
 & wsl -d $Distro -e sh $wslPath 2>&1 | Select-Object -Last 6

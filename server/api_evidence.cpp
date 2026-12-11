@@ -93,6 +93,17 @@ void handle_upload(const httplib::Request& req, httplib::Response& res) {
     ahbiz::respond_error(res, error);
     return;
   }
+
+  // BB5-F04：target 必须指向已存在的工单或缺口。
+  // 之前只校验非空，允许"工单还没创建就先挂单号"（实测可提前 4 秒挂 target 并 200）。
+  if (!ahbiz::Store::get().target_exists(target)) {
+    error = ahbiz::make_error(422, "ACC-422-005",
+                              "target 不存在：" + target,
+                              {"先创建工单（POST /api/v1/orders）或缺口（POST /api/v1/findings）",
+                               "target 必须是已存在的工单 ID（WO-…）或缺口 ID（F-…）"});
+    ahbiz::respond_error(res, error);
+    return;
+  }
   std::string declared = part(req, "sha256");
   if (declared.empty()) declared = part(req, "declared_sha256");
 

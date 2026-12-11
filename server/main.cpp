@@ -115,6 +115,13 @@ void send_error(httplib::Response& res, int status, const std::string& error,
 }
 
 // ------------------------------------------------------------------ 审计（所有请求）
+// 探活类请求不写审计：容器健康检查/监控每 10~30 秒一次，会瞬间把审计链刷成
+// "GET /api/v1/health"（BB5-F03 实测 20 分钟 64→96 条，且 seq=1..3 全是 health）。
+// 审计要留的是"谁做了什么业务动作"，不是"谁在探活"。
+static bool is_probe_path(const std::string& path) {
+  return path == "/api/v1/health" || path == "/api/v1/ops/health";
+}
+
 void audit_request(const httplib::Request& req, httplib::Response& res,
                    const AuthContext* ctx) {
   ah::Json detail = ah::Json::make_object();
@@ -133,6 +140,9 @@ void audit_request(const httplib::Request& req, httplib::Response& res,
   const std::string actor = (ctx && ctx->ok) ? ctx->user_id : "anonymous";
   const std::string role = (ctx && ctx->ok) ? ctx->role : "anon";
   std::string err;
+  if (is_probe_path(req.path)) {
+    return;
+  }
   ahdb::append_audit(actor, role, "api.request", req.path, detail.dump(), err);
 }
 

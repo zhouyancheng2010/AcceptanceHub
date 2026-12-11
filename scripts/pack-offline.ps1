@@ -28,10 +28,10 @@ try {
     $src = Join-Path 'packaging' $f
     if (Test-Path $src) { Copy-Item $src (Join-Path $stage 'packaging') -Force }
   }
-  foreach ($f in (Get-ChildItem 'docs' -File -Filter '*.md')) {
+  foreach ($f in (Get-ChildItem 'docs' -File -Filter '*.md' | Where-Object { $_.Length -gt 0 })) {
     Copy-Item $f.FullName (Join-Path $stage 'docs') -Force
   }
-  if (Test-Path (Join-Path $Dist 'SHA256SUMS.txt')) { Copy-Item (Join-Path $Dist 'SHA256SUMS.txt') $stage -Force }
+  # 不复制 dist 的清单：它列的是 dist 里的 exe/msi，而包内只有 portable.zip（WB5-CHK-08）
 
   $readme = @"
 AcceptanceHub 离线交付包
@@ -50,9 +50,15 @@ BUILD_ID: $bid
 "@
   $readme | Set-Content -Path (Join-Path $stage 'README.txt') -Encoding UTF8
 
+  # 包内校验清单：交给 Python 生成（PowerShell 的 $env:TEMP 可能是 8.3 短路径，字符串裁剪会错位）
+  & python (Join-Path $PSScriptRoot 'make-sums.py') --dir $stage
+  if ($LASTEXITCODE -ne 0) { throw "生成包内校验清单失败（exit $LASTEXITCODE）" }
+
   $zip = Join-Path $Dist "AcceptanceHub-1.0.0-$bid-offline.zip"
   if (Test-Path $zip) { Remove-Item $zip -Force }
-  Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+  # 确定性 zip（可复现）：理由同 pack-portable
+  & python (Join-Path $PSScriptRoot 'zip-deterministic.py') --src $stage --out $zip
+  if ($LASTEXITCODE -ne 0) { throw "确定性 zip 失败（exit $LASTEXITCODE）" }
   Write-Host ("离线包已生成: {0} ({1} MB)" -f $zip, [math]::Round((Get-Item $zip).Length/1MB,1)) -ForegroundColor Green
 } finally {
   Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue

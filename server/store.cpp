@@ -2712,6 +2712,21 @@ std::string infer_mime(const std::string& ext, const std::string& given) {
 }
 }  // namespace
 
+bool Store::target_exists(const std::string& target) {
+  if (target.empty()) return false;
+  // 工单与缺口都可能作为证据锚点；表名固定，不做字符串拼接，避免注入
+  const char* sqls[] = {
+      "SELECT 1 FROM work_order WHERE id=? LIMIT 1",
+      "SELECT 1 FROM finding WHERE id=? LIMIT 1",
+  };
+  for (const char* sql : sqls) {
+    ahdb::Stmt st(sql);
+    st.bind(1, target);
+    if (st.step()) return true;
+  }
+  return false;
+}
+
 bool Store::upload_evidence(const Actor& actor, const std::string& project,
                             const std::string& candidate, const std::string& target,
                             const std::string& filename,

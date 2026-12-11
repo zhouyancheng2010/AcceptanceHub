@@ -33,15 +33,23 @@ $stage = Get-StagePath -Context $ctx -Name "portable/$folderName"
 New-AppPayload -Context $ctx -StagePath $stage -NginxZip $NginxZip -NginxVersion $NginxVersion -SkipNginx:$SkipNginx | Out-Null
 
 # 便携包根目录再放一份版本说明，方便用户不用翻文档就能确认版本
+# 可复现：VERSION.txt 只写"由 BUILD_ID 决定"的信息。
+# 曾写过 (Get-Date) 与 $env:COMPUTERNAME，导致同一 BUILD_ID 每次打包字节都不同
+# （实测三次构建三个 SHA256：efbeac04→d0ed6b87→386fb569，WB5/BB5 均报"不可复现"）。
+# 构建时间以 build.json 的 at 为准（同一次构建固定），主机名不写（既可变又泄露信息）。
+$buildAt = ''
+if (Test-Path 'artifacts/build/build.json') {
+  try { $buildAt = (Get-Content 'artifacts/build/build.json' -Raw -Encoding UTF8 | ConvertFrom-Json).at } catch { }
+}
 $readme = @"
 AcceptanceHub 便携版
 版本     : $($ctx.Version)
 BUILD_ID : $($ctx.BuildId)
-构建时间 : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
-打包主机 : $env:COMPUTERNAME
+构建时间 : $buildAt
 
 用法：双击「启动.cmd」。停止：窗口内按回车，或运行「停止.cmd」。
 详细说明见「说明.txt」。
+可复现构建：本包与 SHA256SUMS.txt 中的哈希一一对应；同一 BUILD_ID 重复打包字节一致。
 "@
 [System.IO.File]::WriteAllText((Join-Path $stage 'VERSION.txt'), $readme, (New-Object System.Text.UTF8Encoding($false)))
 
@@ -53,8 +61,13 @@ Write-PackStep '压缩 zip'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 # 用 .NET ZipFile：比 Compress-Archive 快一个数量级（这个仓库所在磁盘对小文件很慢），
 # 且非 ASCII 文件名会写 UTF-8 标志位，Windows 10/11 资源管理器解压不乱码。
-[System.IO.Compression.ZipFile]::CreateFromDirectory(
-  $stage, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+# 确定性 zip（可复现）：ZipFile.CreateFromDirectory 会写入文件时间戳与不确定顺序，
+# 同一 BUILD_ID 三次构建得到三个不同 SHA256（实测 efbeac04→d0ed6b87→386fb569），
+# 客户拿清单一对就"不一致"。这里改用 scripts/zip-deterministic.py（固定时间戳+排序+固定级别）。
+$pyExe = (Get-Command python -ErrorAction SilentlyContinue)
+if (-not $pyExe) { throw '需要 python 生成确定性 zip（scripts/zip-deterministic.py）' }
+& python (Join-Path $PSScriptRoot 'zip-deterministic.py') --src $stage --out $zipPath
+if ($LASTEXITCODE -ne 0) { throw "确定性 zip 失败（exit $LASTEXITCODE）" }
 Write-PackOk "已产出 $zipName（$(Format-Bytes (Get-Item $zipPath).Length)）"
 
 $size = (Get-Item $zipPath).Length

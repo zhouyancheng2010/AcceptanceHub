@@ -23,6 +23,7 @@
 """
 import argparse
 import hashlib
+import re
 import json
 import os
 import ssl
@@ -33,7 +34,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-SENSITIVE = ("authorization", "cookie", "set-cookie", "token", "password", "pass")
+SENSITIVE = ("authorization", "cookie", "set-cookie", "token", "password", "pass",
+             "api-key", "apikey", "x-api-key", "secret", "auth", "session")
 
 
 def now_iso():
@@ -52,6 +54,14 @@ def redact(headers):
 
 def sha256_bytes(b):
     return hashlib.sha256(b).hexdigest()
+
+
+TOKENISH = re.compile(r'("?(?:token|access_token|refresh_token|pass|password|secret|api[-_]?key)"?\s*[:=]\s*)("[^"]{4,}"|[A-Za-z0-9._\-]{16,})', re.I)
+
+
+def redact_body(text: str) -> str:
+    """把响应体里的令牌/口令值替换为 <redacted>，避免证据文件泄露凭证（WB5-CHK-25）"""
+    return TOKENISH.sub(lambda m: m.group(1) + '"<redacted>"', text)
 
 
 def get_json_path(obj, path):
@@ -155,7 +165,7 @@ def main() -> int:
         "resp_headers": redact(resp_headers),
         "resp_sha256": sha256_bytes(resp_body) if resp_body else "",
         "resp_bytes": len(resp_body),
-        "resp_body_preview": resp_body.decode("utf-8", "replace")[:2048],
+        "resp_body_preview": redact_body(resp_body.decode("utf-8", "replace"))[:2048],
         "duration_ms": duration_ms,
         "error": err,
         "expect": expect_detail,

@@ -231,6 +231,9 @@ class Store {
                        const std::string& filename, const std::string& content_type,
                        const std::string& content, const std::string& declared_sha,
                        Json& data, Error& error);
+  // 证据 target 存在性（工单 WO-… 或缺口 F-…），供上传前校验（BB5-F04）
+  bool target_exists(const std::string& target);
+
   bool get_evidence(const Actor& actor, const std::string& id, Json& data, Error& error);
   bool evidence_content(const Actor& actor, const std::string& id, std::string& bytes,
                         std::string& mime, std::string& filename, std::string& sha256,

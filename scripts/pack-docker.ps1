@@ -8,7 +8,7 @@
     若拉不到 node 镜像（离线/内网），自动降级 --target final-prebuilt，
     改用宿主用同一 BUILD_ID 构建的 dist（镜像内前端仍与后端同 BUILD_ID）
   3 docker run 冒烟：校验 /、/api/v1/health、build_id 与参数一致
-  4 docker save → gzip 成 artifacts/dist/AcceptanceHub-<Version>-<BuildId>-docker-image.tar.gz
+  4 docker save → gzip 成 artifacts/dist/AcceptanceHub-<Version>-<BuildId>-docker.tar.gz
   任何一步失败都直接报错退出，并给出可复制的等价命令（不伪造 tar.gz）。
 .EXAMPLE
   .\scripts\pack-docker.ps1
@@ -50,7 +50,7 @@ if (-not $docker) {
          docker build -f packaging/Dockerfile --target final-built \
            --build-arg BUILD_ID=$($ctx.BuildId) --build-arg VERSION=$($ctx.Version) \
            -t ${ImageRepository}:$($ctx.Tag) artifacts/packaging/docker-context
-         docker save ${ImageRepository}:$($ctx.Tag) | gzip > AcceptanceHub-$($ctx.Version)-$($ctx.BuildId)-docker-image.tar.gz
+         docker save ${ImageRepository}:$($ctx.Tag) | gzip > AcceptanceHub-$($ctx.Version)-$($ctx.BuildId)-docker.tar.gz
 "@ -ForegroundColor Yellow
   exit 2
 }
@@ -68,7 +68,7 @@ if ($LASTEXITCODE -ne 0 -or -not $serverVersion) {
          docker build -f packaging/Dockerfile --target final-built \
            --build-arg BUILD_ID=$($ctx.BuildId) --build-arg VERSION=$($ctx.Version) \
            -t ${ImageRepository}:$($ctx.Tag) artifacts/packaging/docker-context
-         docker save ${ImageRepository}:$($ctx.Tag) | gzip > AcceptanceHub-$($ctx.Version)-$($ctx.BuildId)-docker-image.tar.gz
+         docker save ${ImageRepository}:$($ctx.Tag) | gzip > AcceptanceHub-$($ctx.Version)-$($ctx.BuildId)-docker.tar.gz
        （构建上下文准备步骤见 packaging/NAS部署步骤.md 与交付文档附录）
     3) 完全离线（拉不到 node:20-alpine 或 debian 包）时：在能联网的机器上先
          docker pull node:20-alpine debian:bookworm-slim
@@ -226,8 +226,8 @@ if (-not $SkipSmokeTest) {
 
 # ---------------- 4 docker save → tar.gz ----------------
 Write-PackStep 'docker save → tar.gz'
-$tarName = Get-ArtifactName -Context $ctx -Suffix 'docker-image.tar'
-$gzName = Get-ArtifactName -Context $ctx -Suffix 'docker-image.tar.gz'
+$tarName = Get-ArtifactName -Context $ctx -Suffix 'docker.tar'
+$gzName = Get-ArtifactName -Context $ctx -Suffix 'docker.tar.gz'
 $tarPath = Join-Path $ctx.DistDir $tarName
 $gzPath = Join-Path $ctx.DistDir $gzName
 foreach ($p in @($tarPath, $gzPath)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } }
