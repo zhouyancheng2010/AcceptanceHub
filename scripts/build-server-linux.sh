@@ -3,7 +3,8 @@
 #   注意：third_party/sqlite3.c 是 C 代码，必须用 gcc -x c 单独编译成 .o，
 #   否则用 g++ 直接编会因 C++ 语义报 "invalid use of incomplete type" 等错误。
 set -e
-cd "/mnt/i/安装包/软件程序/1-临时程序/AcceptanceHub"
+# 用脚本自身位置推导仓库根（禁止写死 /mnt/... 或盘符，见 AGENTS.md 2026-12-08）
+cd "$(dirname "$0")/.."
 BID="$1"
 OUT="${2:-artifacts/packaging/linux-bin/accepthub-server}"
 OBJ_DIR="artifacts/packaging/linux-obj"

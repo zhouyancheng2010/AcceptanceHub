@@ -1,6 +1,7 @@
 #!/bin/sh
 set -e
-cd "/mnt/i/安装包/软件程序/1-临时程序/AcceptanceHub"
+# 用脚本自身位置推导仓库根（禁止写死 /mnt/... 或盘符，见 AGENTS.md 2026-12-08）
+cd "$(dirname "$0")/.."
 BID=$(sed -n 's/.*"build_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' artifacts/build/build.json | head -1)
 echo "BUILD_ID=$BID"
 

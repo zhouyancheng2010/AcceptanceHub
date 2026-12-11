@@ -23,6 +23,7 @@ from pathlib import Path
 
 
 SCAN_EXT = {".py", ".js", ".cjs", ".mjs", ".ts", ".ps1", ".cmd", ".bat", ".json",
+            ".sh", ".yml", ".yaml", ".conf", ".sql",
             ".yml", ".yaml", ".md", ".html", ".nsh", ".toml"}
 
 EXCLUDE_DIRS = {
