@@ -600,6 +600,22 @@ void handle_list(const httplib::Request& req, httplib::Response& res) {
 }
 
 void handle_precheck(const httplib::Request& req, httplib::Response& res) {
+  // BB3-E3：候选不存在要 404，而不是 200 + 空字段（避免把「不存在」当成「未就绪」）
+  {
+    const std::string cand0 = ahbiz::query_param(req, "candidate", "");
+    if (!cand0.empty()) {
+      ahdb::Stmt cq("SELECT 1 FROM candidate WHERE id=?");
+      cq.bind(1, cand0);
+      if (!cq.step()) {
+        ahbiz::respond_error(
+            res, ahbiz::make_error(404, "ACC-404-001", "候选不存在：" + cand0,
+                                   {"GET /api/v1/candidates?project=<项目> 查看可用候选",
+                                    "确认候选 ID 与项目是否对应"}));
+        return;
+      }
+    }
+  }
+
   Actor actor;
   Error error;
   if (!auth_actor(req, actor, error)) {
@@ -809,7 +825,7 @@ void handle_create(const httplib::Request& req, httplib::Response& res) {
         Json arr = Json::array();
         for (const auto& f : adm.fixes) arr.push_back(Json(f));
         adm.basis.set("reject_reasons", arr);
-        adm.basis.set("reject_reason_count", Json(static_cast<long long>(adm.fixes.size())));
+        adm.basis.set("reject_reason_count", Json(static_cast<int64_t>(adm.fixes.size())));
       }
     }
 

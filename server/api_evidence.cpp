@@ -84,6 +84,15 @@ void handle_upload(const httplib::Request& req, httplib::Response& res) {
     return;
   }
   const std::string target = part(req, "target");
+  // BB3-F1：target 必填。否则会入库"无主证据"，提交侧虽会拦，但脏数据与审计已经产生。
+  if (target.empty()) {
+    error = ahbiz::make_error(422, "ACC-422-001",
+                              "缺少 target（证据必须锚定到工单或缺口）",
+                              {"target 填工单 ID（如 WO-XXX-0001）或缺口 ID（如 F-0001）",
+                               "无主证据不能作为任何结论的凭证"});
+    ahbiz::respond_error(res, error);
+    return;
+  }
   std::string declared = part(req, "sha256");
   if (declared.empty()) declared = part(req, "declared_sha256");
 

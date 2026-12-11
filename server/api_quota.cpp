@@ -814,6 +814,12 @@ void handle_check(const httplib::Request& req, httplib::Response& res) {
 // 按月汇总该租户的用量与限额，供对账/开票参考（不是法律账单）。
 void handle_billing(const httplib::Request& req, httplib::Response& res) {
   AuthContext ctx = auth::authenticate(req);
+  if (ctx.ok && !auth::has_role(ctx, {"admin", "qs"})) {
+    ahbiz::respond_error(res, ahbiz::make_error(403, "ACC-403-001",
+                                               "账单口径仅 admin/qs 可读",
+                                               {"用管理员或验收方账号查看"}));
+    return;
+  }
   if (!ctx.ok) {
     ahbiz::respond_error(res, ahbiz::make_error(401, "ACC-401-001", "缺少有效令牌",
                                                {"在 Authorization: Bearer <token> 中携带令牌"}));
@@ -824,7 +830,12 @@ void handle_billing(const httplib::Request& req, httplib::Response& res) {
     const std::string now = ah::now_iso8601();
     month = now.substr(0, 7);  // YYYY-MM
   }
-  if (month.size() != 7 || month[4] != '-') {
+  const bool month_ok =
+      month.size() == 7 && month[4] == '-' &&
+      month.substr(0, 4).find_first_not_of("0123456789") == std::string::npos &&
+      month.substr(5, 2).find_first_not_of("0123456789") == std::string::npos &&
+      std::stoi(month.substr(5, 2)) >= 1 && std::stoi(month.substr(5, 2)) <= 12;
+  if (!month_ok) {
     ahbiz::respond_error(res, ahbiz::make_error(422, "ACC-422-001", "month 格式应为 YYYY-MM",
                                                {"示例：?month=2026-12"}));
     return;

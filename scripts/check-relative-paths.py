@@ -25,7 +25,8 @@ from pathlib import Path
 SCAN_EXT = {".py", ".js", ".cjs", ".mjs", ".ts", ".ps1", ".cmd", ".bat", ".json",
             ".yml", ".yaml", ".md", ".html", ".nsh", ".toml"}
 
-EXCLUDE_DIRS = {"node_modules", "dist", "release", "build", ".git", ".cache", "__pycache__",
+EXCLUDE_DIRS = {
+    ".vs", ".vscode/__pycache__", "__pycache__","node_modules", "dist", "release", "build", ".git", ".cache", "__pycache__",
                 "artifacts",
                 "chrome-cdp-profile", "profile", "User Data",
                 "evidence", "tools", "source", "_archive", "_pipeline", "_fixes",

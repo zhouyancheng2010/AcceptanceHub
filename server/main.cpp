@@ -125,8 +125,9 @@ void audit_request(const httplib::Request& req, httplib::Response& res,
   if (ctx && ctx->ok && !ctx->token_id.empty()) {
     detail.set("token_id", ah::Json::text(ctx->token_id));
   }
-  // 429 不写审计（WB2-06）：被限流的请求会把审计刷爆，反而污染审计价值
-  if (res.status == 429) {
+  // 只有"限流 429"跳过审计（WB2-06）：高频被限流会把审计刷爆。
+  // 配额 429（ACC-429-001）是业务事实，必须留痕（BB3-E2）。
+  if (res.status == 429 && res.body.find("ACC-429-002") != std::string::npos) {
     return;
   }
   const std::string actor = (ctx && ctx->ok) ? ctx->user_id : "anonymous";
