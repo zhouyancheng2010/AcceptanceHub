@@ -40,6 +40,15 @@ $ctxIgnore = @(
   '**/build/', '**/build2/', '**/.git/', '**/__pycache__/'
 )
 Set-Content -Path (Join-Path $OutDir '.dockerignore') -Value $ctxIgnore -Encoding utf8
+# 容器脚本必须是 LF：CRLF 会让 shebang 变成 `bash\r`，容器直接起不来（实测 502）
+Get-ChildItem (Join-Path $OutDir 'packaging') -Filter *.sh -ErrorAction SilentlyContinue | ForEach-Object {
+  $raw = [System.IO.File]::ReadAllText($_.FullName)
+  if ($raw -match "`r`n") {
+    [System.IO.File]::WriteAllText($_.FullName, ($raw -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "  [LF] 规范化 $($_.Name)" -ForegroundColor DarkGray
+  }
+}
+
 $files = (Get-ChildItem $OutDir -Recurse -File | Measure-Object).Count
 $size = [math]::Round(((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "上下文已准备：$OutDir （$files 个文件，$size MB）" -ForegroundColor Green
